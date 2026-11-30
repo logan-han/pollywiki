@@ -55,7 +55,7 @@ resource "aws_codebuild_project" "gha_runner" {
   environment {
     compute_type = "BUILD_LAMBDA_1GB"
     type         = "ARM_LAMBDA_CONTAINER"
-    image        = "aws/codebuild/amazonlinux-aarch64-lambda-standard:nodejs22"
+    image        = "aws/codebuild/amazonlinux-aarch64-lambda-standard:nodejs24"
   }
 
   source {
