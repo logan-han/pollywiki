@@ -3,18 +3,18 @@
 # compute bills per second with no idle cost; the AU job runs a few minutes
 # nightly, which rounds to roughly ten cents a month.
 
-variable "github_runner_pat" {
-  type      = string
-  sensitive = true
-  default   = ""
-  description = "GitHub PAT (repo scope) for the CodeBuild runner webhook; set via TF_VAR_github_runner_pat."
-}
+# The runner reaches GitHub through the account's GitHub source credential, a
+# PAT with repo scope that is kept out of Terraform so it never lands in state.
+# Set or rotate it with
+#   aws codebuild import-source-credentials --region ap-southeast-2 \
+#     --server-type GITHUB --auth-type PERSONAL_ACCESS_TOKEN --token "$PAT"
+removed {
+  from = aws_codebuild_source_credential.github
 
-resource "aws_codebuild_source_credential" "github" {
-  count       = var.github_runner_pat == "" ? 0 : 1
-  auth_type   = "PERSONAL_ACCESS_TOKEN"
-  server_type = "GITHUB"
-  token       = var.github_runner_pat
+  # Forget the credential without deleting it.
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "aws_iam_role" "codebuild_runner" {
@@ -62,8 +62,6 @@ resource "aws_codebuild_project" "gha_runner" {
     type     = "GITHUB"
     location = "https://github.com/${var.github_repository}.git"
   }
-
-  depends_on = [aws_codebuild_source_credential.github]
 }
 
 # Turns the project into an Actions runner: CodeBuild starts a build for each
