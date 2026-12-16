@@ -85,6 +85,16 @@ impl Response {
             body: body.into().into_bytes(),
         }
     }
+
+    /// No answer at all: the connection is closed once the request is read,
+    /// as a host that falls over mid-request leaves it.
+    pub fn hang_up() -> Self {
+        Response {
+            status: 0,
+            content_type: String::new(),
+            body: Vec::new(),
+        }
+    }
 }
 
 pub struct TestServer {
@@ -121,6 +131,10 @@ impl TestServer {
                 };
                 let response = handler(&request);
                 worker_requests.lock().unwrap().push(request);
+                if response.status == 0 {
+                    // Dropping the stream closes the connection unanswered.
+                    continue;
+                }
                 let head = format!(
                     "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     response.status,

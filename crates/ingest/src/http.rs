@@ -1,4 +1,5 @@
-//! Polite fetch: identifying UA, per-host rate limit, retry with backoff on 429/5xx.
+//! Polite fetch: identifying UA, per-host rate limit, retry with backoff on
+//! 429, 5xx and a dropped connection.
 
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
@@ -30,7 +31,8 @@ pub struct FetchOpts {
     pub accept: Option<String>,
     pub headers: Vec<(String, String)>,
     pub post_json: Option<String>,
-    /// Tries before a retryable status is given up on; defaults to 4.
+    /// Tries before a retryable status or a dropped connection is given up
+    /// on; defaults to 4.
     pub max_attempts: Option<u32>,
     /// Backoff base, multiplied by the attempt number. Defaults to 20s for a
     /// 429 (a per-minute quota needs real time to clear) and 2s otherwise.
@@ -102,28 +104,56 @@ pub async fn polite_fetch(url: &str, opts: &FetchOpts) -> Result<reqwest::Respon
         }
         let req = req.headers(headers);
 
-        let res = req.send().await?;
-        let status = res.status();
-        if status.is_success() || opts.accept_statuses.contains(&status.as_u16()) {
-            return Ok(res);
-        }
-        let retryable = status.as_u16() == 429 || status.as_u16() >= 500;
+        let (failure, retryable, default_base) = match req.send().await {
+            Ok(res) => {
+                let status = res.status();
+                if status.is_success() || opts.accept_statuses.contains(&status.as_u16()) {
+                    return Ok(res);
+                }
+                let code = status.as_u16();
+                (
+                    format!(
+                        "GET {url} failed: {code} {}",
+                        status.canonical_reason().unwrap_or("")
+                    ),
+                    // Codes past 599 are no server's fault: a firewall
+                    // answering 999 has refused the request, and says so
+                    // again however often it is asked.
+                    code == 429 || (500..600).contains(&code),
+                    // 429s are per-minute quotas: short backoffs just burn
+                    // more attempts.
+                    if code == 429 { 20_000 } else { 2_000 },
+                )
+            }
+            // A connection refused or dropped is retried as a 5xx is. A
+            // timeout is not: the host has had the whole timeout already.
+            Err(err) => (
+                with_causes(&err),
+                err.is_request() && !err.is_timeout(),
+                2_000,
+            ),
+        };
         if !retryable || attempt >= max_attempts {
-            return Err(anyhow!(
-                "GET {url} failed: {} {}",
-                status.as_u16(),
-                status.canonical_reason().unwrap_or("")
-            ));
+            return Err(anyhow!(failure));
         }
-        // 429s are per-minute quotas: short backoffs just burn more attempts.
-        let base = opts.backoff_ms.unwrap_or(match status.as_u16() {
-            429 => 20_000,
-            _ => 2_000,
-        });
+        let base = opts.backoff_ms.unwrap_or(default_base);
         let backoff = Duration::from_millis(attempt as u64 * base);
         tokio::time::sleep(backoff).await;
         attempt += 1;
     }
+}
+
+/// A transport error with the causes under it, which say what happened:
+/// reqwest's own message says only that the request could not be sent.
+fn with_causes(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    let mut cause = std::error::Error::source(err);
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
 }
 
 pub async fn fetch_json<T: DeserializeOwned>(url: &str, opts: &FetchOpts) -> Result<T> {
@@ -226,6 +256,50 @@ mod tests {
             .expect_err("exhausted");
         assert!(err.to_string().contains("503"), "got {err}");
         assert_eq!(server.hits(), 2, "the attempt cap is honoured");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_is_retried_and_the_later_success_is_returned() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let server = TestServer::start(move |_| match counter.fetch_add(1, Ordering::SeqCst) {
+            0 => Response::hang_up(),
+            _ => Response::text("done"),
+        });
+        let body = fetch_text(&format!("{}/x", server.base), &fast())
+            .await
+            .expect("a dropped connection should recover");
+        assert_eq!(body, "done");
+        assert_eq!(server.hits(), 2, "one retry");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_keeps_dropping_runs_out_and_says_why() {
+        let server = TestServer::start(|_| Response::hang_up());
+        let mut opts = fast();
+        opts.max_attempts = Some(3);
+        let err = fetch_text(&format!("{}/x", server.base), &opts)
+            .await
+            .expect_err("exhausted");
+        assert_eq!(server.hits(), 3, "the attempt cap is honoured");
+        // reqwest's own message stops at "error sending request"; the
+        // causes under it say the connection closed.
+        let message = err.to_string();
+        assert!(
+            message.starts_with("error sending request"),
+            "got {message}"
+        );
+        assert!(message.contains(": "), "causes follow: {message}");
+    }
+
+    #[tokio::test]
+    async fn a_firewall_refusal_past_599_fails_on_the_first_try() {
+        let server = TestServer::start(|_| Response::status(999, "Request Blocked"));
+        let err = fetch_text(&format!("{}/x", server.base), &fast())
+            .await
+            .expect_err("a refusal is final");
+        assert!(err.to_string().contains("999"), "got {err}");
+        assert_eq!(server.hits(), 1, "asking again changes nothing");
     }
 
     #[tokio::test]
