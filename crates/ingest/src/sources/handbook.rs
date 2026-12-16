@@ -32,6 +32,10 @@ pub struct HandbookProfile {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ServiceRecord {
+    /// What kind of service the record is: committee service, a seat held,
+    /// a party position and so on.
+    #[serde(rename = "ROSTypeID")]
+    ros_type_id: Option<i64>,
     #[serde(rename = "Value1")]
     value1: Option<String>,
     #[serde(rename = "Value2")]
@@ -369,6 +373,10 @@ async fn fetch_roles(
 /// Every committee membership on record for one parliamentarian, current
 /// ones first and then newest first. A long career can pass 100 records,
 /// the API's page cap.
+///
+/// The API's firewall refuses a filter that follows a quoted value with
+/// "and" (it reads like SQL injection), so the query names the member alone
+/// and the committee records are picked out here.
 async fn fetch_committees(endpoints: &Endpoints, phid: &str) -> Result<Vec<CommitteeService>> {
     let mut records: Vec<ServiceRecord> = Vec::new();
     let mut skip = 0;
@@ -376,7 +384,7 @@ async fn fetch_committees(endpoints: &Endpoints, phid: &str) -> Result<Vec<Commi
         let page: ODataPage<ServiceRecord> = fetch_odata(
             endpoints,
             &format!("{}/recordsofservice", endpoints.handbook),
-            &format!("PHID eq '{phid}' and ROSTypeID eq {COMMITTEE_SERVICE}"),
+            &format!("PHID eq '{phid}'"),
             &format!("&$top=100&$skip={skip}"),
         )
         .await?;
@@ -387,7 +395,11 @@ async fn fetch_committees(endpoints: &Endpoints, phid: &str) -> Result<Vec<Commi
         }
         skip += 100;
     }
-    let mut committees: Vec<CommitteeService> = records.iter().filter_map(to_committee).collect();
+    let mut committees: Vec<CommitteeService> = records
+        .iter()
+        .filter(|r| r.ros_type_id == Some(COMMITTEE_SERVICE))
+        .filter_map(to_committee)
+        .collect();
     committees.sort_by(|a, b| {
         a.to.is_some()
             .cmp(&b.to.is_some())
@@ -784,6 +796,10 @@ mod tests {
                 );
             }
             if req.path.contains("/recordsofservice") {
+                // The live API's firewall refuses a quoted value then "and".
+                if req.path.contains("ROSTypeID") {
+                    return Response::status(403, "Forbidden");
+                }
                 return Response::json(service_records());
             }
             if req.path.contains("/electorates") {
@@ -805,25 +821,31 @@ mod tests {
         })
     }
 
-    /// Committee records as the API files them: a chair elected after the
-    /// committee first met, a substitute whose role spans the membership, a
-    /// current deputy chair and a plain current membership.
+    /// Records of service as the API files them for one member, every kind
+    /// at once: a chair elected after the committee first met, a substitute
+    /// whose role spans the membership, a current deputy chair, a plain
+    /// current membership, and a party position, which is no committee.
     fn service_records() -> String {
         serde_json::json!({ "value": [
-            { "Value1": "Senate Select", "Value2": "Job Security", "Value3": "Chair",
-              "DateStart1": "2020-12-10", "DateEnd1": "2022-03-30",
+            { "ROSTypeID": 2, "Value1": "Senate Select", "Value2": "Job Security",
+              "Value3": "Chair", "DateStart1": "2020-12-10", "DateEnd1": "2022-03-30",
               "DateStart2": "2020-12-17", "DateEnd2": "2022-03-30" },
-            { "Value1": "Senate Legislative and General Purpose Standing",
+            { "ROSTypeID": 2, "Value1": "Senate Legislative and General Purpose Standing",
               "Value2": "Economics: Legislation", "Value3": "Substitute member",
               "DateStart1": "2020-02-27", "DateEnd1": "2020-03-24",
               "DateStart2": "2020-02-27", "DateEnd2": "2020-03-24" },
-            { "Value1": "Joint Statutory", "Value2": "Public Accounts and Audit",
+            { "ROSTypeID": 2, "Value1": "Joint Statutory", "Value2": "Public Accounts and Audit",
               "Value3": "Deputy Chair", "DateStart1": "2022-07-28", "DateEnd1": "1900-01-01",
               "DateStart2": "2022-07-28", "DateEnd2": "1900-01-01" },
-            { "Value1": "Joint Standing", "Value2": "Foreign Affairs, Defence and Trade",
-              "Value3": "", "DateStart1": "2019-07-22", "DateEnd1": "1900-01-01",
+            { "ROSTypeID": 2, "Value1": "Joint Standing",
+              "Value2": "Foreign Affairs, Defence and Trade", "Value3": "",
+              "DateStart1": "2019-07-22", "DateEnd1": "1900-01-01",
               "DateStart2": "1900-01-01", "DateEnd2": "1900-01-01" },
-            { "Value1": "Joint Select", "Value2": "  ", "DateStart1": "2019-07-22" }
+            { "ROSTypeID": 2, "Value1": "Joint Select", "Value2": "  ",
+              "DateStart1": "2019-07-22" },
+            { "ROSTypeID": 10, "Value1": "Australian Labor Party",
+              "Value2": "Federal Parliamentary Labor Party", "Value3": "Whip",
+              "DateStart1": "2023-01-01", "DateEnd1": "1900-01-01" }
         ] })
         .to_string()
     }
@@ -843,7 +865,8 @@ mod tests {
             .expect("profile stored");
         let committees = profile.committees.expect("committees collected");
         let names: Vec<&str> = committees.iter().map(|c| c.name.as_str()).collect();
-        // Open memberships first, newest first; a record with no name is dropped.
+        // Open memberships first, newest first; a record with no name is
+        // dropped, as is the party position, which is no committee.
         assert_eq!(
             names,
             vec![
