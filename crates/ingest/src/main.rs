@@ -188,6 +188,15 @@ fn github_warning(title: &str, message: &str) {
     println!("::warning title={title}::{message}");
 }
 
+/// How long a failed source waits before its second try, besides the time
+/// the sources after it take.
+const RETRY_PAUSE_MS: u64 = 60_000;
+
+/// Runs the named sources, then tries once more each one that failed. Most
+/// failures are an upstream blip (a 503, a dropped connection, a download
+/// cut short) that is over a few minutes later, and the sources still to
+/// run put those minutes between the two tries. A source's sync record is
+/// its last try's, so one that reads the second time is recorded ok.
 async fn sync(
     store: &Store,
     sources: &[String],
@@ -195,8 +204,51 @@ async fn sync(
     rebuild: bool,
     endpoints: &Endpoints,
 ) -> Result<usize> {
+    let first = sync_pass(store, sources, event, rebuild, endpoints).await?;
+    if first.sources.is_empty() {
+        return Ok(first.count());
+    }
+    let mut again: Vec<String> = Vec::new();
+    for name in &first.sources {
+        if !again.contains(name) {
+            again.push(name.clone());
+        }
+    }
+    println!("sync: trying {} again", again.join(", "));
+    let pause = endpoints.backoff_ms.unwrap_or(RETRY_PAUSE_MS);
+    tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+    let second = sync_pass(store, &again, &first.events.join(","), rebuild, endpoints).await?;
+    Ok(first.unrecorded + second.count())
+}
+
+/// What one pass over the sources could not read.
+#[derive(Default)]
+struct Failed {
+    /// Each source by the name it is recorded under, which also runs it:
+    /// the AEC results once for each event.
+    sources: Vec<String>,
+    /// The AEC events whose results could not be read.
+    events: Vec<String>,
+    /// Runs that keep no sync record. They are backfills run by hand, too
+    /// long to start over, so they are not tried again.
+    unrecorded: usize,
+}
+
+impl Failed {
+    fn count(&self) -> usize {
+        self.sources.len() + self.unrecorded
+    }
+}
+
+async fn sync_pass(
+    store: &Store,
+    sources: &[String],
+    event: &str,
+    rebuild: bool,
+    endpoints: &Endpoints,
+) -> Result<Failed> {
     let mut people: Vec<Person> = Vec::new();
-    let mut failures = 0;
+    let mut failed = Failed::default();
 
     let has = |name: &str| sources.iter().any(|s| s == name);
 
@@ -207,7 +259,7 @@ async fn sync(
                 people = found;
                 true
             });
-        record_outcome(store, "wikidata", outcome, &mut failures).await?;
+        record_outcome(store, "wikidata", outcome, &mut failed).await?;
     }
     if has("aec") {
         let events = if event == "all" {
@@ -217,23 +269,27 @@ async fn sync(
         };
         for id in events.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let outcome = sources::aec::sync_aec(store, id, endpoints).await;
-            record_outcome(store, "aec", outcome.map(|()| true), &mut failures).await?;
+            if outcome.is_err() {
+                failed.events.push(id.to_string());
+            }
+            record_outcome(store, "aec", outcome.map(|()| true), &mut failed).await?;
         }
     }
-    if has("aph") {
+    // Recorded as aph-bills, which runs it too, as a second try does.
+    if has("aph") || has("aph-bills") {
         let outcome = sources::aph_bills::sync_aph_bills(
             store,
             sources::aph_bills::CURRENT_PARLIAMENT,
             endpoints,
         )
         .await;
-        record_outcome(store, "aph-bills", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "aph-bills", outcome.map(|()| true), &mut failed).await?;
     }
     // The earlier parliaments' bills, read once by hand: no nightly run
     // renews them, so they keep no sync record that would go stale.
     if has("aph-history") {
         if let Err(err) = sources::aph_bills::sync_aph_history(store, endpoints).await {
-            failures += 1;
+            failed.unrecorded += 1;
             eprintln!("aph-history: FAILED - {err}");
         }
     }
@@ -242,11 +298,11 @@ async fn sync(
             people = load_people(store).await?;
         }
         let outcome = sources::handbook::sync_handbook(store, &mut people, endpoints).await;
-        record_outcome(store, "handbook", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "handbook", outcome.map(|()| true), &mut failed).await?;
     }
     if has("legislation") {
         let outcome = sources::legislation::sync_legislation(store, endpoints).await;
-        record_outcome(store, "legislation", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "legislation", outcome.map(|()| true), &mut failed).await?;
     }
     if has("aec-disclosures") {
         let outcome = sources::aec_disclosures::sync_aec_disclosures(store, endpoints).await;
@@ -254,21 +310,21 @@ async fn sync(
             store,
             "aec-disclosures",
             outcome.map(|()| true),
-            &mut failures,
+            &mut failed,
         )
         .await?;
     }
     if has("boundaries") {
         let outcome = sources::boundaries::sync_boundaries(store, endpoints).await;
-        record_outcome(store, "boundaries", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "boundaries", outcome.map(|()| true), &mut failed).await?;
     }
     if has("ipea") {
         let outcome = sources::ipea::sync_ipea(store, endpoints).await;
-        record_outcome(store, "ipea", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "ipea", outcome.map(|()| true), &mut failed).await?;
     }
     if has("aec-profiles") {
         let outcome = sources::aec_profiles::sync_aec_profiles(store, "31496", endpoints).await;
-        record_outcome(store, "aec-profiles", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "aec-profiles", outcome.map(|()| true), &mut failed).await?;
     }
     // "states" runs every parliament; each is recorded, and can be run, alone.
     let mut state_reference = None;
@@ -283,7 +339,7 @@ async fn sync(
                 sources::states::sync_state(store, state, reference.get(code), endpoints).await;
             // A parliament that cannot be read leaves no sync record, so
             // nothing claims its list was read.
-            record_outcome(store, &name, outcome, &mut failures).await?;
+            record_outcome(store, &name, outcome, &mut failed).await?;
         }
     }
     // "state-bills" reads every parliament's bills; each is recorded, and can
@@ -303,14 +359,14 @@ async fn sync(
             )
             .await;
             // No reader for this parliament yet: nothing claims a read.
-            record_outcome(store, &name, outcome, &mut failures).await?;
+            record_outcome(store, &name, outcome, &mut failed).await?;
         }
     }
     // After the parliaments, so a run that reads both finds today's members.
     if has("state-photos") {
         let reference = state_reference.get_or_insert_with(sources::states::reference);
         let outcome = sources::states::photos::sync_state_photos(store, reference, endpoints).await;
-        record_outcome(store, "state-photos", outcome.map(|()| true), &mut failures).await?;
+        record_outcome(store, "state-photos", outcome.map(|()| true), &mut failed).await?;
     }
     if has("tvfy") {
         if std::env::var("TVFY_API_KEY").is_ok() || rebuild {
@@ -318,12 +374,12 @@ async fn sync(
                 people = load_people(store).await?;
             }
             let outcome = sources::tvfy::sync_tvfy(store, &mut people, rebuild, endpoints).await;
-            record_outcome(store, "tvfy", outcome.map(|()| true), &mut failures).await?;
+            record_outcome(store, "tvfy", outcome.map(|()| true), &mut failed).await?;
         } else {
             println!("tvfy: skipped (TVFY_API_KEY not set)");
         }
     }
-    Ok(failures)
+    Ok(failed)
 }
 
 /// What a source's run leaves: an ok record and line when it read, a failed
@@ -332,7 +388,7 @@ async fn record_outcome(
     store: &Store,
     name: &str,
     outcome: Result<bool>,
-    failures: &mut usize,
+    failed: &mut Failed,
 ) -> Result<()> {
     match outcome {
         Ok(true) => {
@@ -341,7 +397,7 @@ async fn record_outcome(
         }
         Ok(false) => {}
         Err(err) => {
-            *failures += 1;
+            failed.sources.push(name.to_string());
             let note = err.to_string();
             record_sync(store, name, false, Some(&note)).await?;
             eprintln!("{name}: FAILED - {note}");
@@ -402,8 +458,10 @@ mod orchestration_tests {
     use super::*;
     use crate::manifest::read_manifest;
     use crate::store::LocalStore;
-    use crate::test_http::{Response, TestServer};
+    use crate::test_http::{Request, Response, TestServer};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     const ALL_SOURCES: [&str; 12] = [
         "wikidata",
@@ -578,37 +636,110 @@ mod orchestration_tests {
     /// Answers the members query and the electorate profile scrape, so
     /// wikidata and aec-profiles both succeed; anything else is a miss.
     fn working_server() -> TestServer {
-        TestServer::start(|req| {
-            if req.path.starts_with("/sparql") {
-                if req.path.contains("P571") || req.path.contains("inception") {
-                    return Response::json(
-                        serde_json::json!({ "results": { "bindings": [] } }).to_string(),
-                    );
-                }
+        TestServer::start(working)
+    }
+
+    fn working(req: &Request) -> Response {
+        if req.path.starts_with("/sparql") {
+            if req.path.contains("P571") || req.path.contains("inception") {
                 return Response::json(
-                    serde_json::json!({ "results": { "bindings": [{
-                        "person": { "value": "http://www.wikidata.org/entity/Q1" },
-                        "personLabel": { "value": "Alex Paterson" },
-                        "houseQ": { "value": "http://www.wikidata.org/entity/Q18912794" },
-                        "electorateLabel": { "value": "Sampleford" },
-                        "partyLabel": { "value": "Example Party" }
-                    }] } })
-                    .to_string(),
+                    serde_json::json!({ "results": { "bindings": [] } }).to_string(),
                 );
             }
-            if req.path.contains("GeneralEnrolmentByDivisionDownload") {
-                return Response::text(
-                    "Enrolment as at some date\nStateAb,DivisionID,DivisionNm,Enrolment\nVIC,101,Sampleford,118432",
-                );
+            return Response::json(
+                serde_json::json!({ "results": { "bindings": [{
+                    "person": { "value": "http://www.wikidata.org/entity/Q1" },
+                    "personLabel": { "value": "Alex Paterson" },
+                    "houseQ": { "value": "http://www.wikidata.org/entity/Q18912794" },
+                    "electorateLabel": { "value": "Sampleford" },
+                    "partyLabel": { "value": "Example Party" }
+                }] } })
+                .to_string(),
+            );
+        }
+        if req.path.contains("GeneralEnrolmentByDivisionDownload") {
+            return Response::text(
+                "Enrolment as at some date\nStateAb,DivisionID,DivisionNm,Enrolment\nVIC,101,Sampleford,118432",
+            );
+        }
+        if req.path.starts_with("/aec/profiles/") {
+            return Response::html(
+                "<dl><dt>Area:</dt><dd>52 sq km</dd><dt>Demographic rating:</dt>\
+                 <dd>Inner Metropolitan</dd></dl>",
+            );
+        }
+        Response::status(404, "unexpected path")
+    }
+
+    #[tokio::test]
+    async fn a_failed_source_is_tried_once_more_and_its_second_read_stands() {
+        // The first members query is refused outright, which no request
+        // retry gets past; every later one is answered.
+        let refused = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&refused);
+        let server = TestServer::start(move |req| {
+            if req.path.starts_with("/sparql") && !flag.swap(true, Ordering::SeqCst) {
+                return Response::status(404, "not now");
             }
-            if req.path.starts_with("/aec/profiles/") {
-                return Response::html(
-                    "<dl><dt>Area:</dt><dd>52 sq km</dd><dt>Demographic rating:</dt>\
-                     <dd>Inner Metropolitan</dd></dl>",
-                );
-            }
-            Response::status(404, "unexpected path")
-        })
+            working(req)
+        });
+        let store = new_store("second-try");
+        let failures = sync(
+            &store,
+            &["wikidata".to_string()],
+            "31496",
+            false,
+            &Endpoints::at(&server.base),
+        )
+        .await
+        .expect("sync");
+        assert_eq!(failures, 0, "the second try read it");
+
+        let manifest = read_manifest(&store).await.expect("manifest");
+        assert!(manifest.sources["wikidata"].ok, "the last try is recorded");
+        assert!(manifest.sources["wikidata"].note.is_none());
+        let people = load_people(&store).await.expect("people");
+        assert_eq!(people.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_keeps_failing_is_tried_twice_and_counted_once() {
+        let server = dead_server();
+        let store = new_store("second-try-fails");
+        let failures = sync(
+            &store,
+            &["ipea".to_string()],
+            "31496",
+            false,
+            &Endpoints::at(&server.base),
+        )
+        .await
+        .expect("sync");
+        assert_eq!(failures, 1);
+        // Its one request, refused on each try.
+        assert_eq!(server.hits(), 2);
+        assert!(!read_manifest(&store).await.expect("manifest").sources["ipea"].ok);
+    }
+
+    #[tokio::test]
+    async fn the_name_bills_are_recorded_under_runs_them_too() {
+        let server = dead_server();
+        let store = new_store("aph-bills-name");
+        let failures = sync(
+            &store,
+            &["aph-bills".to_string()],
+            "31496",
+            false,
+            &Endpoints::at(&server.base),
+        )
+        .await
+        .expect("sync");
+        assert_eq!(failures, 1, "it ran, and failed against nothing");
+        assert!(read_manifest(&store)
+            .await
+            .expect("manifest")
+            .sources
+            .contains_key("aph-bills"));
     }
 
     #[tokio::test]
