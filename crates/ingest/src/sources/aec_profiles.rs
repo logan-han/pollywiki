@@ -2,7 +2,7 @@ use crate::endpoints::Endpoints;
 use crate::http::fetch_text;
 use crate::sources::aec::parse_csv;
 use crate::store::Store;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use indexmap::IndexMap;
 use pollywiki_schema::{Electorate, ElectorateProfileFacts};
 use regex::Regex;
@@ -37,7 +37,10 @@ fn state_path(state: &str) -> &'static str {
 
 /// The AEC's official electorate profiles: name derivation, location, area
 /// and gazettal facts, scraped from the dt/dd pairs on aec.gov.au, plus
-/// enrolment figures from the current election's enrolment download.
+/// enrolment figures from the current election's enrolment download. A
+/// profile held is only ever replaced by another profile: a page without
+/// the facts is that seat's failure, and a figure outlasts a download that
+/// cannot be read.
 pub async fn sync_aec_profiles(
     store: &Store,
     current_event: &str,
@@ -76,19 +79,32 @@ pub async fn sync_aec_profiles(
             );
             let html = fetch_text(&url, &endpoints.opts(700)).await?;
             let pairs = parse_dt_dd(&html);
+            let facts = ElectorateProfileFacts {
+                name_derivation: pairs.get("name derivation").cloned(),
+                location: pairs.get("location description").cloned(),
+                area: pairs.get("area").cloned(),
+                gazetted: pairs
+                    .get("date this name and boundary was gazetted")
+                    .cloned(),
+                first_contested: pairs.get("first election this name was used at").cloned(),
+                demographic: pairs.get("demographic rating").cloned(),
+            };
+            // A host can answer 200 with some other page, an error or a
+            // firewall's challenge, and that must not replace a profile.
+            if !has_facts(&facts) {
+                bail!(
+                    "the page has none of a profile's facts (its title: {:?})",
+                    page_title(&html)
+                );
+            }
             let profile = ElectorateProfile {
                 stored_at: crate::now_iso(),
-                profile: ElectorateProfileFacts {
-                    name_derivation: pairs.get("name derivation").cloned(),
-                    location: pairs.get("location description").cloned(),
-                    area: pairs.get("area").cloned(),
-                    gazetted: pairs
-                        .get("date this name and boundary was gazetted")
-                        .cloned(),
-                    first_contested: pairs.get("first election this name was used at").cloned(),
-                    demographic: pairs.get("demographic rating").cloned(),
-                },
-                enrolment: enrolment.get(&electorate.name.to_lowercase()).copied(),
+                profile: facts,
+                // The figure held stands while the download cannot be read.
+                enrolment: enrolment
+                    .get(&electorate.name.to_lowercase())
+                    .copied()
+                    .or(existing.as_ref().and_then(|held| held.enrolment)),
             };
             store.put_json(&key, &profile).await
         }
@@ -108,13 +124,15 @@ pub async fn sync_aec_profiles(
     Ok(())
 }
 
+/// Each division's enrolment by its name in lower case, and nothing when
+/// the download cannot be read. Only a download that lists divisions is
+/// kept raw: anything else served in its place is not the download.
 async fn fetch_enrolment(
     store: &Store,
     event_id: &str,
     endpoints: &Endpoints,
 ) -> IndexMap<String, i64> {
-    let mut out = IndexMap::new();
-    let result: Result<()> = async {
+    let result: Result<IndexMap<String, i64>> = async {
         let csv = fetch_text(
             &format!(
                 "{}/{event_id}/Website/Downloads/GeneralEnrolmentByDivisionDownload-{event_id}.csv",
@@ -123,16 +141,11 @@ async fn fetch_enrolment(
             &endpoints.opts(1500),
         )
         .await?;
-        store
-            .put_raw(
-                &format!("raw/aec/{event_id}/GeneralEnrolmentByDivisionDownload.csv"),
-                csv.as_bytes(),
-            )
-            .await?;
         let body = match csv.find('\n') {
             Some(at) => &csv[at + 1..],
             None => "",
         };
+        let mut out = IndexMap::new();
         for row in parse_csv(body)? {
             let name = row
                 .get("DivisionNm")
@@ -147,13 +160,45 @@ async fn fetch_enrolment(
                 out.insert(name, value);
             }
         }
-        Ok(())
+        if out.is_empty() {
+            bail!("the download lists no division's enrolment");
+        }
+        store
+            .put_raw(
+                &format!("raw/aec/{event_id}/GeneralEnrolmentByDivisionDownload.csv"),
+                csv.as_bytes(),
+            )
+            .await?;
+        Ok(out)
     }
     .await;
-    if let Err(err) = result {
+    result.unwrap_or_else(|err| {
         eprintln!("aec-profiles: enrolment fetch failed - {err}");
-    }
-    out
+        IndexMap::new()
+    })
+}
+
+fn has_facts(facts: &ElectorateProfileFacts) -> bool {
+    [
+        &facts.name_derivation,
+        &facts.location,
+        &facts.area,
+        &facts.gazetted,
+        &facts.first_contested,
+        &facts.demographic,
+    ]
+    .iter()
+    .any(|fact| fact.is_some())
+}
+
+/// A page's own title, which says what was served when it is not a profile.
+fn page_title(html: &str) -> String {
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+    TITLE
+        .captures(html)
+        .map(|caps| clean(&caps[1]))
+        .unwrap_or_default()
 }
 
 /// Extracts dt/dd label-value pairs, flattening markup inside values.
@@ -475,5 +520,118 @@ mod tests {
             profile.profile.area.is_some(),
             "the scraped facts still land"
         );
+    }
+
+    const PROFILE_KEY: &str = "canonical/electorate-profiles/sampleford.json";
+    const LONG_AGO: &str = "2020-01-01T00:00:00.000Z";
+
+    /// A store holding Sampleford's profile and enrolment, read long enough
+    /// ago to be due again.
+    async fn store_with_a_stale_profile(name: &str) -> Store {
+        let server = TestServer::start(|req| match req.path.contains("/profiles/") {
+            true => Response::html(PROFILE_HTML),
+            false => Response::text("h\nStateAb,DivisionNm,Enrolment\nVIC,Sampleford,118432"),
+        });
+        let store = new_store(name);
+        seed_electorate(&store, "sampleford", "Sampleford", "VIC").await;
+        sync_aec_profiles(&store, "31496", &Endpoints::at(&server.base))
+            .await
+            .expect("first read");
+        let mut profile: ElectorateProfile =
+            store.get_json(PROFILE_KEY).await.unwrap().expect("profile");
+        profile.stored_at = LONG_AGO.to_string();
+        store.put_json(PROFILE_KEY, &profile).await.unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_not_a_profile_leaves_the_one_held_alone() {
+        let store = store_with_a_stale_profile("notaprofile").await;
+
+        // Every request answered 200 with a firewall's challenge.
+        let challenge = TestServer::start(|_| {
+            Response::html(
+                "<html><head><title>Human Verification</title></head>\n\
+                 <body>One moment, please</body></html>",
+            )
+        });
+        sync_aec_profiles(&store, "31496", &Endpoints::at(&challenge.base))
+            .await
+            .expect("one seat unread is not the run's failure");
+
+        let held: ElectorateProfile = store.get_json(PROFILE_KEY).await.unwrap().expect("profile");
+        assert_eq!(
+            held.stored_at, LONG_AGO,
+            "still due, so read again next run"
+        );
+        assert_eq!(held.profile.area.as_deref(), Some("52 sq km"));
+        assert_eq!(
+            held.profile.name_derivation.as_deref(),
+            Some("Named for a sample")
+        );
+        assert_eq!(held.enrolment, Some(118432));
+        let raw = store
+            .get_raw("raw/aec/31496/GeneralEnrolmentByDivisionDownload.csv")
+            .await
+            .unwrap()
+            .expect("the download kept raw");
+        assert!(
+            raw.contains("Sampleford"),
+            "the challenge did not replace the download: {raw}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ten_pages_that_are_not_profiles_stop_the_run() {
+        let challenge = TestServer::start(|_| {
+            Response::html("<html><head><title>Human Verification</title></head></html>")
+        });
+        let store = new_store("tenchallenges");
+        for n in 0..12 {
+            seed_electorate(&store, &format!("seat-{n}"), &format!("Seat {n}"), "VIC").await;
+        }
+        let err = sync_aec_profiles(&store, "31496", &Endpoints::at(&challenge.base))
+            .await
+            .expect_err("a host answering with another page throughout is a failure");
+        assert!(err.to_string().contains("too many failures"), "got {err}");
+        assert!(
+            store
+                .list("canonical/electorate-profiles/")
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing was stored as a profile"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_keeps_the_enrolment_held_when_the_download_cannot_be_read() {
+        let store = store_with_a_stale_profile("heldenrolment").await;
+
+        let server = TestServer::start(|req| match req.path.contains("/profiles/") {
+            true => Response::html(PROFILE_HTML),
+            false => Response::status(403, "forbidden"),
+        });
+        sync_aec_profiles(&store, "31496", &Endpoints::at(&server.base))
+            .await
+            .expect("enrolment is optional");
+
+        let profile: ElectorateProfile =
+            store.get_json(PROFILE_KEY).await.unwrap().expect("profile");
+        assert_ne!(profile.stored_at, LONG_AGO, "the page was read afresh");
+        assert_eq!(
+            profile.enrolment,
+            Some(118432),
+            "the figure held stands until a download replaces it"
+        );
+    }
+
+    #[test]
+    fn a_page_is_named_by_its_title() {
+        assert_eq!(
+            page_title("<html><head><title>\n Human&nbsp;Verification </title></head></html>"),
+            "Human Verification"
+        );
+        assert_eq!(page_title("<p>no head at all</p>"), "");
     }
 }
