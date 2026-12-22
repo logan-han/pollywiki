@@ -1,5 +1,7 @@
 //! Polite fetch: identifying UA, per-host rate limit, retry with backoff on
-//! 429, 5xx and a dropped connection.
+//! 429, 5xx and a dropped connection. A host that still is not answering
+//! once the tries run out is told apart from one that answered with a
+//! refusal or an error of its own (see `Unreachable`).
 
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
@@ -41,6 +43,29 @@ pub struct FetchOpts {
     /// returned to the caller as they are: a 404 from a lookup that may
     /// legitimately find nothing.
     pub accept_statuses: Vec<u16>,
+}
+
+/// A host that is not answering: its gateway said the origin was down or too
+/// slow (502, 503, 504) on every try, or no connection could be made or
+/// kept, or the request ran out its time. Nothing was wrong with what was
+/// asked and nothing came back to act on, so whoever asked has an outage to
+/// report and no failure of its own. A 500 is not one: a host answers that
+/// to a request it cannot handle, which asking again later will not mend.
+#[derive(Debug)]
+pub struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// Whether an error came of a host not answering, whatever context a caller
+/// has since wrapped around it.
+pub fn is_unreachable(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<Unreachable>())
 }
 
 impl FetchOpts {
@@ -104,7 +129,7 @@ pub async fn polite_fetch(url: &str, opts: &FetchOpts) -> Result<reqwest::Respon
         }
         let req = req.headers(headers);
 
-        let (failure, retryable, default_base) = match req.send().await {
+        let (failure, retryable, default_base, unanswered) = match req.send().await {
             Ok(res) => {
                 let status = res.status();
                 if status.is_success() || opts.accept_statuses.contains(&status.as_u16()) {
@@ -123,6 +148,8 @@ pub async fn polite_fetch(url: &str, opts: &FetchOpts) -> Result<reqwest::Respon
                     // 429s are per-minute quotas: short backoffs just burn
                     // more attempts.
                     if code == 429 { 20_000 } else { 2_000 },
+                    // A host swamped or down, or its gateway saying so.
+                    matches!(code, 502..=504),
                 )
             }
             // A connection refused or dropped is retried as a 5xx is. A
@@ -131,10 +158,14 @@ pub async fn polite_fetch(url: &str, opts: &FetchOpts) -> Result<reqwest::Respon
                 with_causes(&err),
                 err.is_request() && !err.is_timeout(),
                 2_000,
+                err.is_request() || err.is_connect() || err.is_timeout(),
             ),
         };
         if !retryable || attempt >= max_attempts {
-            return Err(anyhow!(failure));
+            return Err(match unanswered {
+                true => anyhow::Error::new(Unreachable(failure)),
+                false => anyhow!(failure),
+            });
         }
         let base = opts.backoff_ms.unwrap_or(default_base);
         let backoff = Duration::from_millis(attempt as u64 * base);
@@ -300,6 +331,47 @@ mod tests {
             .expect_err("a refusal is final");
         assert!(err.to_string().contains("999"), "got {err}");
         assert_eq!(server.hits(), 1, "asking again changes nothing");
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_answer_is_unreachable_and_one_that_refuses_is_not() {
+        // Swamped or down on every try, in a gateway's words or the host's.
+        for status in [502u16, 503, 504] {
+            let server = TestServer::start(move |_| Response::status(status, "no origin"));
+            let err = fetch_text(&format!("{}/x", server.base), &fast())
+                .await
+                .expect_err("down");
+            assert!(is_unreachable(&err), "{status} is a host not answering");
+            assert!(err.to_string().contains(&status.to_string()), "got {err}");
+            assert!(
+                is_unreachable(&err.context("reading the members file")),
+                "context a caller adds does not hide it"
+            );
+        }
+
+        // A connection that keeps dropping, and one nothing accepts.
+        let dropping = TestServer::start(|_| Response::hang_up());
+        let err = fetch_text(&format!("{}/x", dropping.base), &fast())
+            .await
+            .expect_err("dropped");
+        assert!(is_unreachable(&err), "got {err}");
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let err = fetch_text(&format!("http://{closed}/x"), &fast())
+            .await
+            .expect_err("refused");
+        assert!(is_unreachable(&err), "got {err}");
+
+        // An answer, however unwelcome, is the host answering.
+        for status in [400u16, 403, 404, 429, 500, 999] {
+            let server = TestServer::start(move |_| Response::status(status, "no"));
+            let err = fetch_text(&format!("{}/x", server.base), &fast())
+                .await
+                .expect_err("an error status");
+            assert!(!is_unreachable(&err), "{status} is an answer: {err}");
+        }
     }
 
     #[tokio::test]

@@ -197,6 +197,12 @@ const RETRY_PAUSE_MS: u64 = 60_000;
 /// cut short) that is over a few minutes later, and the sources still to
 /// run put those minutes between the two tries. A source's sync record is
 /// its last try's, so one that reads the second time is recorded ok.
+///
+/// A source whose host is still not answering on the second try is counted
+/// apart from the failures: there is nothing in the run to mend, and failing
+/// night after night for another site's outage would hide the failures that
+/// are the run's own. What was last read of it stands, its sync record says
+/// it could not be read, and the run carries a warning that names it.
 async fn sync(
     store: &Store,
     sources: &[String],
@@ -218,6 +224,20 @@ async fn sync(
     let pause = endpoints.backoff_ms.unwrap_or(RETRY_PAUSE_MS);
     tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
     let second = sync_pass(store, &again, &first.events.join(","), rebuild, endpoints).await?;
+    for (name, met) in &second.unreachable {
+        github_warning(
+            name,
+            &format!("Its host is not answering, so what was last read stands. {met}"),
+        );
+    }
+    if !second.unreachable.is_empty() {
+        let names: Vec<&str> = second
+            .unreachable
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        println!("sync: {} unreachable, kept as last read", names.join(", "));
+    }
     Ok(first.unrecorded + second.count())
 }
 
@@ -232,11 +252,15 @@ struct Failed {
     /// Runs that keep no sync record. They are backfills run by hand, too
     /// long to start over, so they are not tried again.
     unrecorded: usize,
+    /// Those of `sources` whose host was not answering, each with what the
+    /// last request to it met.
+    unreachable: Vec<(String, String)>,
 }
 
 impl Failed {
+    /// The failures a run answers for, which a host's outage is not.
     fn count(&self) -> usize {
-        self.sources.len() + self.unrecorded
+        self.sources.len() - self.unreachable.len() + self.unrecorded
     }
 }
 
@@ -384,6 +408,8 @@ async fn sync_pass(
 
 /// What a source's run leaves: an ok record and line when it read, a failed
 /// record and line when it could not, and nothing when it had nothing to read.
+/// The record is the same whether the source failed or its host was not
+/// answering, since either way it was not read; the line and the count differ.
 async fn record_outcome(
     store: &Store,
     name: &str,
@@ -400,7 +426,12 @@ async fn record_outcome(
             failed.sources.push(name.to_string());
             let note = err.to_string();
             record_sync(store, name, false, Some(&note)).await?;
-            eprintln!("{name}: FAILED - {note}");
+            if http::is_unreachable(&err) {
+                eprintln!("{name}: UNREACHABLE - {note}");
+                failed.unreachable.push((name.to_string(), note));
+            } else {
+                eprintln!("{name}: FAILED - {note}");
+            }
         }
     }
     Ok(())
@@ -719,6 +750,59 @@ mod orchestration_tests {
         // Its one request, refused on each try.
         assert_eq!(server.hits(), 2);
         assert!(!read_manifest(&store).await.expect("manifest").sources["ipea"].ok);
+    }
+
+    #[tokio::test]
+    async fn a_source_whose_host_is_down_is_recorded_unread_and_is_not_the_runs_failure() {
+        // Every request answered as a gateway does for an origin that is down.
+        let server = TestServer::start(|_| Response::status(504, "origin timed out"));
+        let store = new_store("host-down");
+        let endpoints = Endpoints::at(&server.base);
+        let failures = sync(&store, &["ipea".to_string()], "31496", false, &endpoints)
+            .await
+            .expect("sync");
+        assert_eq!(failures, 0, "an outage is not the run's failure");
+        // Its one request, given every attempt on each of the two tries.
+        assert_eq!(server.hits(), 8);
+
+        let manifest = read_manifest(&store).await.expect("manifest");
+        assert!(!manifest.sources["ipea"].ok, "nothing claims it was read");
+        let note = manifest.sources["ipea"].note.as_deref().unwrap_or_default();
+        assert!(note.contains("504"), "the record says what was met: {note}");
+
+        run_on("sync", &options(&["ipea"], false), &store, &endpoints)
+            .await
+            .expect("a run with only an outage to report has not failed");
+    }
+
+    #[tokio::test]
+    async fn an_outage_beside_a_failure_leaves_the_failure_counted() {
+        // The members query is refused; the expenses host is down.
+        let server = TestServer::start(|req| match req.path.starts_with("/sparql") {
+            true => Response::status(403, "refused"),
+            false => Response::status(503, "down"),
+        });
+        let store = new_store("outage-and-failure");
+        let endpoints = Endpoints::at(&server.base);
+        let sources = ["wikidata".to_string(), "ipea".to_string()];
+        let failures = sync(&store, &sources, "31496", false, &endpoints)
+            .await
+            .expect("sync");
+        assert_eq!(failures, 1, "the refusal is the run's to answer for");
+
+        let manifest = read_manifest(&store).await.expect("manifest");
+        assert!(!manifest.sources["wikidata"].ok);
+        assert!(!manifest.sources["ipea"].ok);
+
+        let err = run_on(
+            "sync",
+            &options(&["wikidata", "ipea"], false),
+            &store,
+            &endpoints,
+        )
+        .await
+        .expect_err("a failed source still fails the run");
+        assert_eq!(err.to_string(), "1 source(s) failed");
     }
 
     #[tokio::test]

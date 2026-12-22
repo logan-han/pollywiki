@@ -108,6 +108,14 @@ GitHub Actions assume scoped IAM roles via OIDC (no stored keys):
   `CODECOV_TOKEN`; optional `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
   (and variable `LANGFUSE_BASE_URL` outside the EU cloud) for tracing
 
+A source the nightly run cannot read is tried once more at the end of its
+job, and fails the job if it still cannot be read. The exception is a source
+whose host is not answering (a 502, 503 or 504, or no connection, on every
+attempt): that is the host's outage, so the job passes with a warning
+annotation naming the source, and what was last read of it stands. Either
+way the source's sync record says it was not read, and the site's footer
+shows that.
+
 Infra lives in `infra/` (Terraform, state in S3). The CloudFront distribution
 serves `pollywiki.au` and `www.pollywiki.au`; add further aliases to `domains`
 once their ACM validation records are in place.
