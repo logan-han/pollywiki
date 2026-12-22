@@ -1128,8 +1128,7 @@ async fn person_notes(
         if existing.is_some_and(|e| note_is_current(&e, votes.len(), crossed)) {
             continue;
         }
-        requests += 1;
-        if requests > cap {
+        if requests >= cap {
             println!("summarise: person-note cap {cap} reached, rest next run");
             break;
         }
@@ -1137,7 +1136,9 @@ async fn person_notes(
             House::Representatives => chamber_totals.0,
             House::Senate => chamber_totals.1,
         };
-        match generate_person_note(gemini, person, votes, chamber_divisions).await {
+        let note =
+            generate_person_note(gemini, person, votes, chamber_divisions, &mut requests).await;
+        match note {
             Ok(text) => {
                 in_a_row = 0;
                 store
@@ -1205,37 +1206,75 @@ fn chamber_totals(divisions: &[Division]) -> (usize, usize) {
     )
 }
 
-/// A number in the note that the record it was written from does not
-/// contain. The model is told to copy counts exactly; a figure it made up,
-/// or a vote count it worked out for itself, is the failure this catches.
-fn unrecorded_number(note: &str, record: &str) -> Option<u64> {
+/// The numbers in the note that the record it was written from does not
+/// contain, smallest first. The model is told to copy counts exactly; a
+/// figure it made up, or a vote count it worked out for itself, is the
+/// failure this catches.
+fn unrecorded_numbers(note: &str, record: &str) -> Vec<u64> {
     let recorded = tally::numbers_in(record);
     tally::numbers_in(note)
         .into_iter()
-        .find(|n| !recorded.contains(n))
+        .filter(|n| !recorded.contains(n))
+        .collect()
+}
+
+/// The first of them, which is the one a refusal names.
+fn unrecorded_number(note: &str, record: &str) -> Option<u64> {
+    unrecorded_numbers(note, record).into_iter().next()
+}
+
+/// Times a note the number check refused is asked for again in one run.
+const NOTE_CORRECTIONS: usize = 2;
+
+/// What a refused note is sent back with, after the prompt it answered: the
+/// text, the figures the data does not hold, and the rule they broke.
+fn correction(note: &str, unrecorded: &[u64]) -> String {
+    let figures = unrecorded
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Your last answer could not be used. It was:\n{note}\n\n\
+         It cites figures that are not counts in the data above ({figures}), so they were added \
+         up, estimated or made up. Write the note again. Copy every figure exactly from a single \
+         line of the data, never add the counts of different lines or stages together, and leave \
+         out any pattern that cannot be stated that way. Return JSON {{\"note\": \"...\"}}"
+    )
 }
 
 /// The note is phrased from sums the code has already done (see `tally`):
 /// per bill and stage, per kind of motion, plus the divisions where the
 /// member voted against their grouping. A note is only kept if every number
-/// in it appears in those sums.
+/// in it appears in those sums. One refused for a number is asked for again
+/// with the refused text and the figures at fault: at a low temperature the
+/// same prompt draws the same mistake every night, and it is being told what
+/// was wrong that moves the model off it. `requests` counts each call made.
 async fn generate_person_note(
     gemini: &Gemini,
     person: &Person,
     votes: &[VoteRow<'_>],
     chamber_divisions: usize,
+    requests: &mut u32,
 ) -> Result<String> {
     let record = member_record(person, votes, chamber_divisions);
+    let prompt = MEMBER_NOTE.fill(&[("record", &record)]);
 
-    gemini
-        .generate(
-            &MEMBER_NOTE,
-            &MEMBER_NOTE.fill(&[("record", &record)]),
-            &[
-                ("person", person.slug.clone()),
-                ("prompt_version", NOTE_PROMPT_VERSION.to_string()),
-            ],
-            |text| {
+    let mut asked = prompt.clone();
+    let mut corrections = 0;
+    loop {
+        let mut metadata = vec![
+            ("person", person.slug.clone()),
+            ("prompt_version", NOTE_PROMPT_VERSION.to_string()),
+        ];
+        if corrections > 0 {
+            metadata.push(("correction", corrections.to_string()));
+        }
+        // The refused text and its figures, when the number check is why.
+        let mut refused: Option<(String, Vec<u64>)> = None;
+        *requests += 1;
+        let result = gemini
+            .generate(&MEMBER_NOTE, &asked, &metadata, |text| {
                 let parsed: Value = serde_json::from_str(text)?;
                 let note = parsed
                     .get("note")
@@ -1243,13 +1282,22 @@ async fn generate_person_note(
                     .map(str::trim)
                     .filter(|n| !n.is_empty())
                     .ok_or_else(|| anyhow!("gemini: missing note field"))?;
-                if let Some(n) = unrecorded_number(note, &record) {
+                let unrecorded = unrecorded_numbers(note, &record);
+                if let Some(n) = unrecorded.first().copied() {
+                    refused = Some((note.to_string(), unrecorded));
                     return Err(anyhow!("note cites {n}, which is not in the record"));
                 }
                 Ok(Parsed::clean(note.to_string()))
-            },
-        )
-        .await
+            })
+            .await;
+        match refused {
+            Some((note, unrecorded)) if corrections < NOTE_CORRECTIONS => {
+                corrections += 1;
+                asked = format!("{prompt}\n\n{}", correction(&note, &unrecorded));
+            }
+            _ => return result,
+        }
+    }
 }
 
 /// What a member note is written from: the two headline counts, then the
@@ -2521,6 +2569,118 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "a note citing 12 of 10 divisions is not kept"
+        );
+    }
+
+    /// A model's reply holding this note.
+    fn note_reply(note: &str) -> Response {
+        Response::json(candidate(&serde_json::json!({ "note": note }).to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_note_refused_for_a_number_is_asked_for_again_with_what_was_wrong() {
+        let (members, divisions) = ten_members_with_votes();
+        let member = members[0].clone();
+
+        // The first answer adds counts up; told so, the second copies them.
+        let server = TestServer::start(|req| {
+            match req.body.contains("Your last answer could not be used") {
+                false => note_reply("Voted aye in 12 of 15 divisions on the bill."),
+                true => {
+                    note_reply("Voted aye in all 10 second reading divisions on Example Bill 2026.")
+                }
+            }
+        });
+        let store = new_store("corrected");
+        person_notes(
+            &store,
+            &gemini(&server),
+            std::slice::from_ref(&member),
+            &divisions,
+        )
+        .await
+        .expect("note");
+
+        let note: AiPersonNote = store
+            .get_json(&note_key(&member.slug))
+            .await
+            .unwrap()
+            .expect("the corrected note is kept");
+        assert!(note.text.starts_with("Voted aye in all 10"));
+
+        let sent = server.requests();
+        assert_eq!(sent.len(), 2, "one correction was enough");
+        assert!(!sent[0].body.contains("could not be used"));
+        // The second asking has the same data, the refused text and its figures.
+        assert!(
+            sent[1]
+                .body
+                .contains("- Example Bill 2026: Second Reading: 10 divisions: aye 10, no 0"),
+            "{}",
+            sent[1].body
+        );
+        assert!(
+            sent[1]
+                .body
+                .contains("Voted aye in 12 of 15 divisions on the bill."),
+            "{}",
+            sent[1].body
+        );
+        assert!(sent[1].body.contains("(12, 15)"), "{}", sent[1].body);
+    }
+
+    #[tokio::test]
+    async fn a_note_still_refused_after_its_corrections_is_left_for_another_night() {
+        let (members, divisions) = ten_members_with_votes();
+        let member = members[0].clone();
+
+        // Each answer cites a different number the record does not hold.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let server = TestServer::start(move |_| {
+            let n = 12 + counter.fetch_add(1, Ordering::SeqCst);
+            note_reply(&format!("Voted aye in {n} divisions on the bill."))
+        });
+        let store = new_store("uncorrected");
+        person_notes(
+            &store,
+            &gemini(&server),
+            std::slice::from_ref(&member),
+            &divisions,
+        )
+        .await
+        .expect("a refused note is skipped, not fatal");
+        assert!(
+            store
+                .get_json::<AiPersonNote>(&note_key(&member.slug))
+                .await
+                .unwrap()
+                .is_none(),
+            "no answer passed the check"
+        );
+
+        let sent = server.requests();
+        assert_eq!(sent.len(), 1 + NOTE_CORRECTIONS);
+        // Each correction answers the text just refused, not the first one.
+        assert!(sent[1].body.contains("Voted aye in 12 divisions"));
+        assert!(sent[2].body.contains("Voted aye in 13 divisions"));
+        assert!(!sent[2].body.contains("Voted aye in 12 divisions"));
+    }
+
+    #[tokio::test]
+    async fn corrections_are_calls_that_count_towards_the_runs_cap() {
+        let (members, divisions) = ten_members_with_votes();
+        let server = TestServer::start(|_| note_reply("Voted aye in 12 divisions on the bill."));
+        let mut capped = gemini(&server);
+        capped.request_cap = 3;
+        let store = new_store("capped-corrections");
+        person_notes(&store, &capped, &members, &divisions)
+            .await
+            .expect("capped");
+        assert_eq!(
+            server.hits(),
+            3,
+            "the first member's three askings spent the cap"
         );
     }
 
