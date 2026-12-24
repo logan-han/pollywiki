@@ -111,6 +111,7 @@ pub fn people_index(data: &SiteData) -> Page {
 }
 
 pub fn person_page(data: &SiteData, person: &Person) -> Page {
+    let independent = person.group_slug == "independent";
     let electorate = person
         .electorate
         .as_deref()
@@ -134,7 +135,7 @@ pub fn person_page(data: &SiteData, person: &Person) -> Page {
     }
 
     if let Some(stats) = stats.filter(|s| s.divisions_eligible > 0) {
-        body.push_str(&stat_strip(stats, service_years.as_deref()));
+        body.push_str(&stat_strip(stats, service_years.as_deref(), independent));
     }
 
     // A long profile opens on a line of links to its sections, in page order,
@@ -166,10 +167,13 @@ pub fn person_page(data: &SiteData, person: &Person) -> Page {
     .collect();
     body.push_str(&on_page_nav(&sections));
 
-    if let Some(note) = &person.ai_note {
-        body.push_str("<aside class=\"context-box\"><div class=\"context-top\" data-pagefind-ignore><span class=\"context-head\">Voting record in brief</span><span class=\"ai-tag\">AI-generated</span></div><div class=\"context-body\"><p>");
-        body.push_str(&data.link_bill_titles(&note.text));
-        body.push_str("</p></div><div class=\"context-credit\">Written by AI from the voting record below; describes subjects and votes, never merit. May contain errors \u{2014} the record is authoritative. <a href=\"/about/methodology/\">How this works.</a></div></aside>");
+    let facts = crate::brief::facts(data, &votes, independent);
+    if !facts.is_empty() {
+        body.push_str("<aside class=\"context-box\"><div class=\"context-top\" data-pagefind-ignore><span class=\"context-head\">Voting record in brief</span></div><div class=\"context-body\">");
+        for fact in &facts {
+            body.push_str(&format!("<p>{fact}</p>"));
+        }
+        body.push_str("</div><div class=\"context-credit\">Counted from the voting record below. <a href=\"/about/methodology/#in-brief\">How this works.</a></div></aside>");
     }
 
     if let Some(background) = &person.background {
@@ -375,7 +379,7 @@ fn profile_head(
 }
 
 /// A member's voting figures, with the caveat they are read under.
-fn stat_strip(stats: &PersonStats, years: Option<&str>) -> String {
+fn stat_strip(stats: &PersonStats, years: Option<&str>, independent: bool) -> String {
     let mut body = String::new();
     body.push_str("<div class=\"stat-strip\">");
     // The link is named by its figure and the label beside it, so it
@@ -384,10 +388,13 @@ fn stat_strip(stats: &PersonStats, years: Option<&str>) -> String {
         "<div class=\"stat\"><span class=\"n\"><a id=\"stat-voted\" href=\"#voting-record\" aria-labelledby=\"stat-voted stat-voted-l\">{} / {}</a></span> <span class=\"l\" id=\"stat-voted-l\">divisions voted in this parliament</span></div>",
         stats.divisions_voted, stats.divisions_eligible
     ));
-    body.push_str(&format!(
-        "<div class=\"stat\"><span class=\"n\">{}</span> <span class=\"l\">votes against their party's majority position</span></div>",
-        stats.against_group_majority
-    ));
+    // An independent has no party whose majority they could leave.
+    if !independent {
+        body.push_str(&format!(
+            "<div class=\"stat\"><span class=\"n\">{}</span> <span class=\"l\">votes against their party's majority position</span></div>",
+            stats.against_group_majority
+        ));
+    }
     if let Some(years) = years {
         body.push_str(&format!(
             "<div class=\"stat\"><span class=\"n\">{years}</span> <span class=\"l\">years in federal parliament</span></div>"

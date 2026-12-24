@@ -8,7 +8,6 @@ mod manifest;
 mod sources;
 mod store;
 mod summarise;
-mod tally;
 mod telemetry;
 #[cfg(test)]
 mod test_http;

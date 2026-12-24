@@ -22,7 +22,7 @@ use crate::sources::states::bills::BillRoll;
 use crate::sources::states::photos::{photos_key, StatePhoto};
 use crate::sources::states::{StateReferenceEntry, StateRoll};
 use crate::store::Store;
-use crate::summarise::{ai_key, bill_note_key, is_transcript, note_key, AiPersonNote, AiSummary};
+use crate::summarise::{ai_key, bill_note_key, is_transcript, AiSummary};
 use anyhow::Result;
 use indexmap::IndexMap;
 use pollywiki_schema::{
@@ -45,6 +45,7 @@ pub async fn derive(store: &Store) -> Result<()> {
         .load_all::<Electorate>("canonical/electorates/")
         .await?;
     let mut divisions = store.load_all::<Division>("canonical/divisions/").await?;
+    clear_independents(&mut divisions, &people);
     let mut bills = store.load_all::<Bill>("canonical/bills/").await?;
     let elections = store
         .load_all::<ElectorateResult>("canonical/elections/")
@@ -175,6 +176,22 @@ fn seat_members(people: &mut [Person], electorates: &mut [Electorate]) {
     }
 }
 
+/// They Vote For You files every independent under one heading, so a vote is
+/// marked against "their party's majority" when it was only against most other
+/// independents. They have no party to leave, and no such marks.
+fn clear_independents(divisions: &mut [Division], people: &[Person]) {
+    let independents: HashSet<&str> = people
+        .iter()
+        .filter(|p| p.group_slug == "independent")
+        .map(|p| p.slug.as_str())
+        .collect();
+    for vote in divisions.iter_mut().flat_map(|d| &mut d.votes) {
+        if independents.contains(vote.person_slug.as_str()) {
+            vote.against_group_majority = None;
+        }
+    }
+}
+
 /// Tells a division's context apart as a summary or a transcript, and gives
 /// a transcript the note written for it.
 async fn attach_division_context(
@@ -216,26 +233,14 @@ async fn attach_division_context(
     Ok(())
 }
 
-/// Gives each member their written note and their Handbook background,
-/// positions and committees.
+/// Gives each member their Handbook background, positions and committees.
 async fn attach_person_records(store: &Store, people: &mut [Person]) -> Result<()> {
-    let slugs =
-        |key: fn(&str) -> String| -> Vec<String> { people.iter().map(|p| key(&p.slug)).collect() };
-    let notes = store
-        .get_json_many::<AiPersonNote>(&slugs(note_key))
-        .await?;
-    let profiles = store
-        .get_json_many::<HandbookProfile>(&slugs(|slug| format!("canonical/handbook/{slug}.json")))
-        .await?;
-    for ((person, note), profile) in people.iter_mut().zip(notes).zip(profiles) {
-        if let Some(note) = note {
-            person.ai_note = Some(AiText {
-                text: note.text,
-                model: note.model,
-                generated_at: note.generated_at,
-                source: None,
-            });
-        }
+    let keys: Vec<String> = people
+        .iter()
+        .map(|p| format!("canonical/handbook/{}.json", p.slug))
+        .collect();
+    let profiles = store.get_json_many::<HandbookProfile>(&keys).await?;
+    for (person, profile) in people.iter_mut().zip(profiles) {
         if let Some(profile) = profile {
             person.background = Some(profile.background);
             if !profile.positions.is_empty() {

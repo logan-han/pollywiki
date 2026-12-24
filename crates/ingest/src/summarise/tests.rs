@@ -1,6 +1,5 @@
 use super::bills::{generate_bill_batch, FROM_SUMMARY};
 use super::gemini::request_cap;
-use super::members::{note_is_current, NOTE_CORRECTIONS};
 use super::transfer::ExportedItem;
 use super::*;
 use crate::store::{LocalStore, Store};
@@ -32,9 +31,17 @@ fn gemini(server: &TestServer) -> Gemini {
     }
 }
 
+/// A reply with nothing left out of it.
+fn clean<T>(value: T) -> Result<Parsed<T>> {
+    Ok(Parsed {
+        value,
+        warning: None,
+    })
+}
+
 /// The model's text, taken as it is.
 fn text(t: &str) -> Result<Parsed<String>> {
-    Ok(Parsed::clean(t.to_string()))
+    clean(t.to_string())
 }
 
 const FIRST: Prompt = Prompt {
@@ -42,6 +49,7 @@ const FIRST: Prompt = Prompt {
     version: 1,
     template: "{{text}}",
 };
+
 const TEST: Prompt = Prompt {
     name: "pollywiki.test",
     version: 1,
@@ -74,7 +82,7 @@ async fn each_call_is_traced_to_langfuse_and_a_failed_export_changes_nothing() {
         "{}/langfuse",
         server.base
     )));
-    traced.prompt_versions.insert(MEMBER_NOTE.name, 6);
+    traced.prompt_versions.insert(BILL_NOTES.name, 6);
 
     let refused = traced
         .generate(&FIRST, "prompt one", &[], text)
@@ -83,9 +91,9 @@ async fn each_call_is_traced_to_langfuse_and_a_failed_export_changes_nothing() {
     assert_eq!(refused, "{\"note\":\"n\"}");
     traced
         .generate(
-            &MEMBER_NOTE,
+            &BILL_NOTES,
             "prompt two",
-            &[("person", "alex".to_string())],
+            &[("bills", "r1".to_string())],
             text,
         )
         .await
@@ -105,16 +113,16 @@ async fn each_call_is_traced_to_langfuse_and_a_failed_export_changes_nothing() {
     assert_eq!(export.header("x-langfuse-ingestion-version"), Some("4"));
     let body: Value = serde_json::from_str(&export.body).expect("OTLP JSON");
     let span = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(span["name"], "pollywiki.member-note");
+    assert_eq!(span["name"], "pollywiki.bill-notes");
     let attrs = span["attributes"].to_string();
     assert!(attrs.contains("prompt two"));
     assert!(
         attrs.contains(r#"{\"input\":120,\"output\":30}"#),
         "usage: {attrs}"
     );
-    assert!(attrs.contains("langfuse.observation.metadata.person"));
+    assert!(attrs.contains("langfuse.observation.metadata.bills"));
     assert!(
-        attrs.contains(r#""key":"langfuse.version","value":{"stringValue":"v4"}"#),
+        attrs.contains(r#""key":"langfuse.version","value":{"stringValue":"v3"}"#),
         "the prompt version is the span's version: {attrs}"
     );
     assert!(
@@ -125,7 +133,7 @@ async fn each_call_is_traced_to_langfuse_and_a_failed_export_changes_nothing() {
     // Without keys nothing is sent anywhere.
     let before = server.hits();
     gemini(&server)
-        .generate(&MEMBER_NOTE, "prompt three", &[], text)
+        .generate(&BILL_NOTES, "prompt three", &[], text)
         .await
         .expect("call");
     assert_eq!(server.hits(), before + 1, "only the model call");
@@ -181,10 +189,6 @@ fn derived_keys_are_stable_and_namespaced() {
         ai_key("representatives/2026-08-12/7"),
         "derived/ai-summaries/representatives-2026-08-12-7.json"
     );
-    assert_eq!(
-        note_key("alex-paterson"),
-        "derived/ai-person-notes/alex-paterson.json"
-    );
     assert_eq!(bill_note_key("r7123"), "derived/ai-bill-notes/r7123.json");
 }
 
@@ -222,6 +226,7 @@ fn transcripts_are_marked_by_a_bare_member_name_line() {
         &names
     ));
 }
+
 #[tokio::test]
 async fn a_transcript_division_gets_a_summary_and_a_written_one_does_not() {
     let server = TestServer::start(|req| {
@@ -472,145 +477,6 @@ async fn an_empty_bill_note_is_stored_so_the_bill_is_never_retried() {
 }
 
 #[tokio::test]
-async fn person_notes_need_ten_votes_and_regenerate_only_when_the_record_moves() {
-    let server = TestServer::start(|req| {
-        assert!(req.body.contains("Alex Paterson"), "prompt lost the member");
-        Response::json(candidate(
-            &serde_json::json!({ "note": "Voted aye on the appropriation bills." }).to_string(),
-        ))
-    });
-    let store = new_store("notes");
-    let member = person("alex-paterson", "Alex Paterson");
-    let quiet = person("quiet-member", "Quiet Member");
-
-    // Nine divisions is under the floor; the tenth crosses it.
-    let mut divisions: Vec<Division> = (1..=9)
-        .map(|n| {
-            let mut d = division(
-                &format!("representatives/2026-08-12/{n}"),
-                n,
-                "Second reading",
-                None,
-            );
-            d.votes = vec![vote("alex-paterson", false), vote("quiet-member", false)];
-            d
-        })
-        .collect();
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("under the floor");
-    assert_eq!(server.hits(), 0, "nine votes is not enough to describe");
-
-    let mut tenth = division("representatives/2026-08-12/10", 10, "Censure motion", None);
-    tenth.votes = vec![vote("alex-paterson", true)];
-    divisions.push(tenth);
-    person_notes(
-        &store,
-        &gemini(&server),
-        &[member.clone(), quiet.clone()],
-        &divisions,
-    )
-    .await
-    .expect("note written");
-    let note: AiPersonNote = store
-        .get_json(&note_key("alex-paterson"))
-        .await
-        .unwrap()
-        .expect("note stored");
-    assert_eq!(note.text, "Voted aye on the appropriation bills.");
-    assert_eq!(note.votes_considered, 10);
-    assert_eq!(note.prompt_version, Some(NOTE_PROMPT_VERSION));
-    assert!(
-        store
-            .get_json::<AiPersonNote>(&note_key("quiet-member"))
-            .await
-            .unwrap()
-            .is_none(),
-        "nine votes still earns no note"
-    );
-    let after_first = server.hits();
-
-    // Same vote count and prompt version: nothing to say that is new.
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("no churn");
-    assert_eq!(
-        server.hits(),
-        after_first,
-        "an unchanged record is left alone"
-    );
-
-    // One more vote is not yet worth rewriting the note for: rewriting
-    // after every sitting day churned every note's text.
-    let mut eleventh = division("representatives/2026-08-12/11", 11, "Third reading", None);
-    eleventh.votes = vec![vote("alex-paterson", false)];
-    divisions.push(eleventh);
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("one more vote");
-    assert_eq!(server.hits(), after_first, "a note is kept for small moves");
-
-    // Ten more since the note was written, and it is rewritten.
-    for n in 12..=20 {
-        let mut d = division(
-            &format!("representatives/2026-08-12/{n}"),
-            n,
-            "Second reading",
-            None,
-        );
-        d.votes = vec![vote("alex-paterson", false)];
-        divisions.push(d);
-    }
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("regen");
-    assert_eq!(
-        server.hits(),
-        after_first + 1,
-        "a record that grew by ten divisions is rewritten"
-    );
-    let note: AiPersonNote = store
-        .get_json(&note_key("alex-paterson"))
-        .await
-        .unwrap()
-        .expect("note stored");
-    assert_eq!((note.votes_considered, note.crossed_considered), (20, 1));
-
-    // A vote against the grouping is news: rewritten at once.
-    let mut crossed = division("representatives/2026-08-12/21", 21, "Censure motion", None);
-    crossed.votes = vec![vote("alex-paterson", true)];
-    divisions.push(crossed);
-    person_notes(&store, &gemini(&server), &[member], &divisions)
-        .await
-        .expect("regen on crossing");
-    assert_eq!(
-        server.hits(),
-        after_first + 2,
-        "one more crossing rewrites the note"
-    );
-}
-
-#[tokio::test]
 async fn a_bill_with_neither_a_summary_nor_a_memorandum_gets_no_note_and_loses_an_old_one() {
     let server = TestServer::start(|req| {
         assert!(
@@ -789,7 +655,6 @@ async fn prompts_are_mirrored_into_langfuse_and_generations_link_to_their_versio
             (BILL_NOTES.name, 3),
             (DIVISION_CONTEXT.name, 9),
             (MEMORANDUM_NOTES.name, 9),
-            (MEMBER_NOTE.name, 9),
         ])
     );
     let posted: Vec<_> = server
@@ -797,10 +662,9 @@ async fn prompts_are_mirrored_into_langfuse_and_generations_link_to_their_versio
         .into_iter()
         .filter(|r| r.method == "POST" && r.path == "/api/public/v2/prompts")
         .collect();
-    assert_eq!(posted.len(), 3, "only the changed and the new are written");
+    assert_eq!(posted.len(), 2, "only the changed and the new are written");
     assert!(posted[0].body.contains(DIVISION_CONTEXT.name));
     assert!(posted[1].body.contains(MEMORANDUM_NOTES.name));
-    assert!(posted[2].body.contains(MEMBER_NOTE.name));
 
     // Without tracing nothing is registered, and the flow runs unlinked.
     assert!(gemini(&server)
@@ -834,19 +698,11 @@ async fn prompts_are_mirrored_into_langfuse_and_generations_link_to_their_versio
 #[tokio::test]
 async fn a_model_that_answers_with_nothing_usable_is_an_error() {
     let store = new_store("garbage");
-    let member = person("alex-paterson", "Alex Paterson");
-    let divisions: Vec<Division> = (1..=10)
-        .map(|n| {
-            let mut d = division(
-                &format!("representatives/2026-08-12/{n}"),
-                n,
-                "Second reading",
-                None,
-            );
-            d.votes = vec![vote("alex-paterson", false)];
-            d
-        })
-        .collect();
+    let dense = bill(
+        "r1",
+        "Appropriation Bill 2026",
+        Some("Standing appropriations."),
+    );
 
     // An envelope with no candidate text at all.
     let empty = TestServer::start(|_| Response::json("{\"candidates\":[]}"));
@@ -872,37 +728,19 @@ async fn a_model_that_answers_with_nothing_usable_is_an_error() {
     assert_eq!(err.to_string(), "gemini: empty response (MAX_TOKENS)");
 
     // A candidate whose text is not the JSON the prompt asked for: the note
-    // is skipped, and the person stays pending.
+    // is skipped, and the bill stays pending.
     let prose = TestServer::start(|_| Response::json(candidate("Sorry, I cannot help.")));
-    person_notes(
-        &store,
-        &gemini(&prose),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("unparseable answers are skipped, not fatal");
+    bill_notes(&store, &gemini(&prose), &[&dense], &IndexMap::new())
+        .await
+        .expect("unparseable answers are skipped, not fatal");
     assert!(
         store
-            .get_json::<AiPersonNote>(&note_key("alex-paterson"))
+            .get_json::<AiSummary>(&bill_note_key("r1"))
             .await
             .unwrap()
             .is_none(),
         "nothing is stored from an unusable answer"
     );
-
-    // JSON, but the note field is blank.
-    let blank = TestServer::start(|_| {
-        Response::json(candidate(&serde_json::json!({ "note": "   " }).to_string()))
-    });
-    person_notes(&store, &gemini(&blank), &[member], &divisions)
-        .await
-        .expect("blank note skipped");
-    assert!(store
-        .get_json::<AiPersonNote>(&note_key("alex-paterson"))
-        .await
-        .unwrap()
-        .is_none());
 }
 
 #[tokio::test]
@@ -937,11 +775,9 @@ async fn the_request_carries_the_key_the_model_and_the_prompt() {
 }
 
 #[tokio::test]
-async fn the_whole_flow_reads_canonical_records_and_writes_all_three_layers() {
+async fn the_whole_flow_reads_canonical_records_and_writes_both_layers() {
     let server = TestServer::start(|req| {
-        let answer = if req.body.contains("voting records") {
-            serde_json::json!({ "note": "Voted aye on the appropriation bills." }).to_string()
-        } else if req.body.contains("explain bills") {
+        let answer = if req.body.contains("explain bills") {
             serde_json::json!([{ "id": "r1", "summary": "What the bill does." }]).to_string()
         } else {
             serde_json::json!([{
@@ -1017,254 +853,39 @@ async fn the_whole_flow_reads_canonical_records_and_writes_all_three_layers() {
             .is_some(),
         "bill note written"
     );
-    assert!(
-        store
-            .get_json::<AiPersonNote>(&note_key("alex-paterson"))
-            .await
-            .unwrap()
-            .is_some(),
-        "person note written"
-    );
-}
-
-/// Ten members with ten votes each, so every one of them needs a note.
-fn ten_members_with_votes() -> (Vec<Person>, Vec<Division>) {
-    let members: Vec<Person> = (1..=10)
-        .map(|n| person(&format!("member-{n}"), &format!("Member {n}")))
-        .collect();
-    let divisions: Vec<Division> = (1..=10)
-        .map(|n| {
-            let mut d = division(
-                &format!("representatives/2026-08-12/{n}"),
-                n,
-                "Bills — Example Bill 2026; Second Reading",
-                None,
-            );
-            d.votes = members.iter().map(|m| vote(&m.slug, false)).collect();
-            d
-        })
-        .collect();
-    (members, divisions)
 }
 
 #[tokio::test]
 async fn scattered_failures_are_survived_but_five_in_a_row_abort() {
-    let (members, divisions) = ten_members_with_votes();
+    let dense: Vec<Bill> = (0..BATCH_SIZE * 6)
+        .map(|n| bill(&format!("r{n}"), "Example Bill 2026", Some("Dense.")))
+        .collect();
+    let dense: Vec<&Bill> = dense.iter().collect();
 
-    // Every second call fails, as an overloaded model does: five failures
-    // in all, never two in a row, and every other member still gets a note.
+    // Every second call fails, as an overloaded model does: three failures
+    // in all, never two in a row, and the other batches still get notes.
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
     let flaky = TestServer::start(move |_| match counter.fetch_add(1, Ordering::SeqCst) % 2 {
         0 => Response::status(400, "overloaded"),
-        _ => Response::json(candidate(
-            &serde_json::json!({ "note": "Voted aye on the bill." }).to_string(),
-        )),
+        _ => Response::json(candidate("[]")),
     });
-    let store = new_store("scattered");
-    person_notes(&store, &gemini(&flaky), &members, &divisions)
-        .await
-        .expect("scattered failures are not fatal");
-    assert_eq!(flaky.hits(), 10, "every member was tried");
-    let mut written = 0;
-    for member in &members {
-        if store
-            .get_json::<AiPersonNote>(&note_key(&member.slug))
-            .await
-            .unwrap()
-            .is_some()
-        {
-            written += 1;
-        }
-    }
-    assert_eq!(written, 5);
+    bill_notes(
+        &new_store("scattered"),
+        &gemini(&flaky),
+        &dense,
+        &IndexMap::new(),
+    )
+    .await
+    .expect("scattered failures are not fatal");
+    assert_eq!(flaky.hits(), 6, "every batch was tried");
 
     let down = TestServer::start(|_| Response::status(400, "down"));
-    let store = new_store("down");
-    let err = person_notes(&store, &gemini(&down), &members, &divisions)
+    let err = bill_notes(&new_store("down"), &gemini(&down), &dense, &IndexMap::new())
         .await
         .expect_err("five in a row abort");
     assert!(err.to_string().contains("in a row"), "{err}");
-    assert_eq!(down.hits(), 5, "the sixth member is not tried");
-}
-
-#[tokio::test]
-async fn a_note_is_written_from_counts_and_kept_only_if_its_numbers_are_in_them() {
-    let (members, divisions) = ten_members_with_votes();
-    let member = members[0].clone();
-
-    let server = TestServer::start(|req| {
-        // The model sees the sums, never the vote list.
-        assert!(
-            req.body
-                .contains("- Example Bill 2026: Second Reading: 10 divisions: aye 10, no 0"),
-            "prompt lost the counts: {}",
-            req.body
-        );
-        assert!(
-            !req.body.contains("| voted aye"),
-            "the vote list is not the model's to add up: {}",
-            req.body
-        );
-        Response::json(candidate(
-            &serde_json::json!({
-                "note": "Voted aye in all 10 second reading divisions on Example Bill 2026."
-            })
-            .to_string(),
-        ))
-    });
-    let store = new_store("counted");
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("note");
-    let note: AiPersonNote = store
-        .get_json(&note_key(&member.slug))
-        .await
-        .unwrap()
-        .expect("every number in the note is in the record");
-    assert!(note.text.starts_with("Voted aye in all 10"));
-
-    // A number the record does not contain is a number the model made up.
-    let invented = TestServer::start(|_| {
-        Response::json(candidate(
-            &serde_json::json!({ "note": "Voted aye in 12 divisions on the bill." }).to_string(),
-        ))
-    });
-    let store = new_store("invented");
-    person_notes(
-        &store,
-        &gemini(&invented),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("a rejected note is skipped, not fatal");
-    assert!(
-        store
-            .get_json::<AiPersonNote>(&note_key(&member.slug))
-            .await
-            .unwrap()
-            .is_none(),
-        "a note citing 12 of 10 divisions is not kept"
-    );
-}
-
-/// A model's reply holding this note.
-fn note_reply(note: &str) -> Response {
-    Response::json(candidate(&serde_json::json!({ "note": note }).to_string()))
-}
-
-#[tokio::test]
-async fn a_note_refused_for_a_number_is_asked_for_again_with_what_was_wrong() {
-    let (members, divisions) = ten_members_with_votes();
-    let member = members[0].clone();
-
-    // The first answer adds counts up; told so, the second copies them.
-    let server =
-        TestServer::start(
-            |req| match req.body.contains("Your last answer could not be used") {
-                false => note_reply("Voted aye in 12 of 15 divisions on the bill."),
-                true => {
-                    note_reply("Voted aye in all 10 second reading divisions on Example Bill 2026.")
-                }
-            },
-        );
-    let store = new_store("corrected");
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("note");
-
-    let note: AiPersonNote = store
-        .get_json(&note_key(&member.slug))
-        .await
-        .unwrap()
-        .expect("the corrected note is kept");
-    assert!(note.text.starts_with("Voted aye in all 10"));
-
-    let sent = server.requests();
-    assert_eq!(sent.len(), 2, "one correction was enough");
-    assert!(!sent[0].body.contains("could not be used"));
-    // The second asking has the same data, the refused text and its figures.
-    assert!(
-        sent[1]
-            .body
-            .contains("- Example Bill 2026: Second Reading: 10 divisions: aye 10, no 0"),
-        "{}",
-        sent[1].body
-    );
-    assert!(
-        sent[1]
-            .body
-            .contains("Voted aye in 12 of 15 divisions on the bill."),
-        "{}",
-        sent[1].body
-    );
-    assert!(sent[1].body.contains("(12, 15)"), "{}", sent[1].body);
-}
-
-#[tokio::test]
-async fn a_note_still_refused_after_its_corrections_is_left_for_another_night() {
-    let (members, divisions) = ten_members_with_votes();
-    let member = members[0].clone();
-
-    // Each answer cites a different number the record does not hold.
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&calls);
-    let server = TestServer::start(move |_| {
-        let n = 12 + counter.fetch_add(1, Ordering::SeqCst);
-        note_reply(&format!("Voted aye in {n} divisions on the bill."))
-    });
-    let store = new_store("uncorrected");
-    person_notes(
-        &store,
-        &gemini(&server),
-        std::slice::from_ref(&member),
-        &divisions,
-    )
-    .await
-    .expect("a refused note is skipped, not fatal");
-    assert!(
-        store
-            .get_json::<AiPersonNote>(&note_key(&member.slug))
-            .await
-            .unwrap()
-            .is_none(),
-        "no answer passed the check"
-    );
-
-    let sent = server.requests();
-    assert_eq!(sent.len(), 1 + NOTE_CORRECTIONS);
-    // Each correction answers the text just refused, not the first one.
-    assert!(sent[1].body.contains("Voted aye in 12 divisions"));
-    assert!(sent[2].body.contains("Voted aye in 13 divisions"));
-    assert!(!sent[2].body.contains("Voted aye in 12 divisions"));
-}
-
-#[tokio::test]
-async fn corrections_are_calls_that_count_towards_the_runs_cap() {
-    let (members, divisions) = ten_members_with_votes();
-    let server = TestServer::start(|_| note_reply("Voted aye in 12 divisions on the bill."));
-    let mut capped = gemini(&server);
-    capped.request_cap = 3;
-    let store = new_store("capped-corrections");
-    person_notes(&store, &capped, &members, &divisions)
-        .await
-        .expect("capped");
-    assert_eq!(
-        server.hits(),
-        3,
-        "the first member's three askings spent the cap"
-    );
+    assert_eq!(down.hits(), 5, "the sixth batch is not tried");
 }
 
 /// A store with one item for each job, and one bill no job writes for.
@@ -1339,7 +960,6 @@ async fn every_prompt_input_is_exported_as_the_model_would_be_given_it() {
     let templates: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("templates.json")).unwrap())
             .unwrap();
-    assert_eq!(templates["member"]["prompt"], "pollywiki.member-note");
     assert_eq!(templates["bill"]["version"], BILL_NOTE_PROMPT_VERSION);
     assert_eq!(
         templates["bill-memorandum"]["prompt"],
@@ -1364,8 +984,7 @@ async fn every_prompt_input_is_exported_as_the_model_would_be_given_it() {
         [
             ("bill", "r1"),
             ("bill-memorandum", "r3"),
-            ("division", "representatives/2026-08-12/1"),
-            ("member", "alex-paterson")
+            ("division", "representatives/2026-08-12/1")
         ],
         "a bill with neither a summary nor a memorandum is nobody's to write for"
     );
@@ -1382,9 +1001,6 @@ async fn every_prompt_input_is_exported_as_the_model_would_be_given_it() {
     assert!(items[2]
         .input
         .contains("Other divisions in this chamber the same day, in order:"));
-    assert!(items[3]
-        .input
-        .starts_with("Data for Alex Paterson (Example), House of Representatives:"));
 }
 
 #[tokio::test]
@@ -1407,8 +1023,6 @@ async fn imported_text_is_checked_like_a_reply_and_kept_by_the_nightly_run() {
                                    "text": "The bill would amend the Example Act 2001."}),
             serde_json::json!({"kind": "division", "id": "representatives/2026-08-12/1",
                                    "text": "The motion changed the order of business."}),
-            serde_json::json!({"kind": "member", "id": "alex-paterson",
-                                   "text": "Voted aye in all 10 divisions recorded."}),
         ]),
     )
     .unwrap();
@@ -1433,18 +1047,6 @@ async fn imported_text_is_checked_like_a_reply_and_kept_by_the_nightly_run() {
         .unwrap()
         .unwrap();
     assert_eq!(context.prompt_version, Some(SUMMARY_PROMPT_VERSION));
-    let note: AiPersonNote = store
-        .get_json(&note_key("alex-paterson"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((note.votes_considered, note.crossed_considered), (10, 0));
-    assert!(
-        note_is_current(&note, 10, 0),
-        "the nightly run leaves it until the record moves on"
-    );
-    assert!(!note_is_current(&note, 20, 0));
-
     // What a reply could not get away with, an import cannot either; the
     // stored note is left as it was.
     let bad = dir.join("bad.jsonl");
@@ -1459,9 +1061,6 @@ async fn imported_text_is_checked_like_a_reply_and_kept_by_the_nightly_run() {
                                    "text": "Not a transcript division."}),
             serde_json::json!({"kind": "division", "id": "representatives/2026-08-12/1",
                                    "text": "  "}),
-            serde_json::json!({"kind": "member", "id": "alex-paterson",
-                                   "text": "Voted aye in 12 divisions."}),
-            serde_json::json!({"kind": "member", "id": "nobody", "text": "A note."}),
             serde_json::json!({"kind": "speech", "id": "x", "text": "Anything."}),
         ]),
     )
@@ -1469,15 +1068,9 @@ async fn imported_text_is_checked_like_a_reply_and_kept_by_the_nightly_run() {
     let err = import(&store, people, &bad, "claude-opus-5-5")
         .await
         .expect_err("rejections fail the command");
-    assert_eq!(err.to_string(), "9 imported texts rejected");
+    assert_eq!(err.to_string(), "7 imported texts rejected");
     let kept_memorandum: AiSummary = store.get_json(&bill_note_key("r3")).await.unwrap().unwrap();
     assert_eq!(kept_memorandum.text, memorandum_note.text);
-    let kept: AiPersonNote = store
-        .get_json(&note_key("alex-paterson"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(kept.text, note.text);
     assert!(store
         .get_json::<AiSummary>(&bill_note_key("r2"))
         .await
@@ -1508,9 +1101,9 @@ async fn an_unusable_reply_is_an_error_in_the_trace_and_a_short_one_a_warning() 
     traced.telemetry = Some(crate::telemetry::Langfuse::at(&server.base));
 
     let err = traced
-        .generate(&MEMBER_NOTE, "prompt", &[], |t| {
+        .generate(&TEST, "prompt", &[], |t| {
             let _: Value = serde_json::from_str(t)?;
-            Ok(Parsed::clean(()))
+            clean(())
         })
         .await
         .expect_err("prose is not the JSON asked for");

@@ -1,3 +1,4 @@
+mod brief;
 mod components;
 mod data;
 mod feeds;

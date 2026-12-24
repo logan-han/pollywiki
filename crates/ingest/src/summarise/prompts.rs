@@ -31,9 +31,6 @@ pub(super) const BILL_NOTE_PROMPT_VERSION: i64 = 3;
 /// notes be.
 pub(super) const MEMORANDUM_NOTE_PROMPT_VERSION: i64 = 1;
 
-/// Bump to regenerate every note after a prompt change.
-pub(super) const NOTE_PROMPT_VERSION: i64 = 4;
-
 /// Plain-English context per bill. Unlike division summaries, general
 /// knowledge of Australian parliamentary practice is allowed to explain the
 /// MECHANISM (what an appropriation bill is); anything specific to this bill
@@ -84,33 +81,5 @@ Return JSON: an array of {"id": "<division id>", "summary": "<text>"} covering e
 {{items}}"#,
 };
 
-/// A member's voting record in brief, phrased from sums the code has already
-/// done (see `tally`). The model never sees the vote list, so it cannot
-/// round a mixed record into "consistently" or "all".
-pub(super) const MEMBER_NOTE: Prompt = Prompt {
-    name: "pollywiki.member-note",
-    version: NOTE_PROMPT_VERSION,
-    template: r#"You describe voting records in the Australian federal parliament, strictly descriptively.
-
-{{record}}
-Every count above was computed from the record: "aye 3, no 11" means three aye votes and eleven no votes among those divisions.
-
-The page already displays the two counts in the first line, so NEVER restate them, never say they always voted with their party, and never say they did not cross. Write two to three sentences that add what a reader cannot see by scanning a long table:
-- the subjects that recur, and WHICH WAY they voted on each, with the numbers: write "no in eleven of the fourteen consideration in detail divisions on <bill>", never "consistently no";
-- if they crossed, name the specific division(s) and how they voted;
-- any other countable pattern, such as every division on one bill voted the same way.
-
-Use ONLY the counts above and copy them exactly: never add, estimate or round a number, and never describe a vote the counts do not show. Use "all", "every", "always", "never" or "consistently" ONLY where the count shows zero votes the other way, and give the number even then ("aye in all six divisions on ...").
-
-Describe motions by their formal type (second reading, consideration in detail amendment, suspension of standing orders, censure motion, order for the production of documents) and subject. NEVER characterise a motion by political direction or origin: "critical of the government", "opposition-led" and "government-supported" are banned, because every member of a governing party opposes censure motions and every opposition member supports them, so such phrases carry no information. Copy bill titles EXACTLY as they appear in the data, letter for letter.
-
-Strictly descriptive: never praise or criticise; no evaluative adjectives (loyal, rebellious, strong, poor, impressive); no motives, ideology or character; nothing not present in the data. Australian English spelling (favour, criticise, labour). Return JSON {"note": "..."}"#,
-};
-
 /// Every prompt, in the order the jobs run.
-pub(super) const PROMPTS: [&Prompt; 4] = [
-    &DIVISION_CONTEXT,
-    &BILL_NOTES,
-    &MEMORANDUM_NOTES,
-    &MEMBER_NOTE,
-];
+pub(super) const PROMPTS: [&Prompt; 3] = [&DIVISION_CONTEXT, &BILL_NOTES, &MEMORANDUM_NOTES];

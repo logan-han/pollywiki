@@ -429,9 +429,6 @@ pub struct Person {
     pub photo: Option<Photo>,
     #[serde(default)]
     pub links: PersonLinks,
-    /// Machine-written descriptive note about the voting record. Never evaluative.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ai_note: Option<AiText>,
     /// Career and biographical facts from the Parliamentary Handbook.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,

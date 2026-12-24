@@ -309,7 +309,6 @@ pub fn people_from_members(
             links: PersonLinks {
                 wikipedia: m.wikipedia.clone(),
             },
-            ai_note: None,
             background: None,
             positions: None,
             committees: None,

@@ -39,15 +39,6 @@ pub struct Parsed<T> {
     pub warning: Option<String>,
 }
 
-impl<T> Parsed<T> {
-    pub(super) fn clean(value: T) -> Self {
-        Parsed {
-            value,
-            warning: None,
-        }
-    }
-}
-
 /// A reply the API gave: the text, what it cost and why it stopped.
 struct Reply {
     text: String,

@@ -1,7 +1,6 @@
 mod bills;
 mod divisions;
 mod gemini;
-mod members;
 mod prompts;
 mod transfer;
 
@@ -10,22 +9,16 @@ use self::bills::{bill_block, bill_notes, memorandum_block};
 pub use self::divisions::{ai_key, is_transcript};
 use self::divisions::{division_block, division_summaries, divisions_by_day};
 pub use self::gemini::{Gemini, Parsed};
-pub use self::members::note_key;
-use self::members::{
-    chamber_totals, member_record, person_notes, unrecorded_number, votes_by_slug,
-    MIN_VOTES_FOR_NOTE,
-};
 pub use self::prompts::Prompt;
 use self::prompts::{
-    BILL_NOTES, BILL_NOTE_PROMPT_VERSION, DIVISION_CONTEXT, MEMBER_NOTE, MEMORANDUM_NOTES,
-    MEMORANDUM_NOTE_PROMPT_VERSION, NOTE_PROMPT_VERSION, PROMPTS, SUMMARY_PROMPT_VERSION,
+    BILL_NOTES, BILL_NOTE_PROMPT_VERSION, DIVISION_CONTEXT, MEMORANDUM_NOTES,
+    MEMORANDUM_NOTE_PROMPT_VERSION, PROMPTS, SUMMARY_PROMPT_VERSION,
 };
 pub use self::transfer::{export, import};
 use crate::http::{polite_fetch, FetchOpts};
 use crate::sources::aph_memoranda::{memorandum_key, Memorandum};
 use crate::sources::tvfy::key_for;
 use crate::store::Store;
-use crate::tally::{self, Tally, VoteRow};
 use crate::telemetry::{CallStatus, Langfuse, ModelCall, Usage};
 use anyhow::{anyhow, Result};
 use indexmap::IndexMap;
@@ -40,7 +33,7 @@ const BATCH_SIZE: usize = 8;
 /// Failures in a row before a job gives up for the night. In a row, not in
 /// total: an overloaded model answers 503 to every third call for a few
 /// minutes and then recovers, and the night that happened five scattered
-/// failures among eight successes stopped the person notes at the letter A.
+/// failures among eight successes stopped a job at the letter A.
 const MAX_FAILURES_IN_A_ROW: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,25 +49,10 @@ pub struct AiSummary {
     pub source: Option<NoteSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiPersonNote {
-    pub text: String,
-    pub model: String,
-    pub generated_at: String,
-    pub votes_considered: i64,
-    /// Votes against the member's grouping when the note was written; one
-    /// more is a reason to rewrite at once.
-    #[serde(default)]
-    pub crossed_considered: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt_version: Option<i64>,
-}
-
 /// Generates the machine-written layers: neutral context for divisions whose
-/// only TVFY context is a transcript, and descriptive voting-pattern notes per
-/// person. Grounded strictly on the record; stored under derived/ and always
-/// rendered with a clear AI label.
+/// only TVFY context is a transcript, and plain-English notes on bills.
+/// Grounded strictly on the record; stored under derived/ and always rendered
+/// with a clear AI label.
 pub async fn summarise(store: &Store, people: &[Person]) -> Result<()> {
     summarise_with(store, people, &Gemini::from_env()?).await
 }
@@ -89,7 +67,6 @@ pub async fn summarise_with(store: &Store, people: &[Person], gemini: &Gemini) -
     division_summaries(store, &gemini, &divisions, &names, &bills).await?;
     let bill_list: Vec<&Bill> = bills.values().collect();
     bill_notes(store, &gemini, &bill_list, &memoranda).await?;
-    person_notes(store, &gemini, people, &divisions).await?;
     Ok(())
 }
 

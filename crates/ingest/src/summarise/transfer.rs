@@ -2,16 +2,12 @@ use super::*;
 
 /// Everything the jobs write for, whether or not it is pending: each bill
 /// with an official summary, each bill APH has yet to summarise whose
-/// memorandum has been read, each division whose only context is a
-/// transcript, and each member with enough votes for a note, with the input
-/// its prompt is filled with.
+/// memorandum has been read, and each division whose only context is a
+/// transcript, with the input its prompt is filled with.
 struct Writable {
     bills: IndexMap<String, String>,
     memoranda: IndexMap<String, String>,
     divisions: IndexMap<String, String>,
-    /// The record a note is written from, and the votes and crossings it
-    /// counts, which decide when the nightly run next rewrites it.
-    members: IndexMap<String, (String, i64, i64)>,
 }
 
 fn writable(
@@ -22,8 +18,6 @@ fn writable(
 ) -> Writable {
     let names: HashSet<String> = people.iter().map(|p| p.name.clone()).collect();
     let by_day = divisions_by_day(divisions);
-    let votes = votes_by_slug(divisions);
-    let (reps, senate) = chamber_totals(divisions);
     Writable {
         bills: bills
             .values()
@@ -46,28 +40,6 @@ fn writable(
                     .is_some_and(|s| is_transcript(s, &names))
             })
             .map(|d| (d.id.clone(), division_block(d, bills, &by_day)))
-            .collect(),
-        members: people
-            .iter()
-            .filter_map(|person| {
-                let votes = votes.get(person.slug.as_str())?;
-                if votes.len() < MIN_VOTES_FOR_NOTE {
-                    return None;
-                }
-                let chamber = match person.house {
-                    House::Representatives => reps,
-                    House::Senate => senate,
-                };
-                let crossed = votes.iter().filter(|v| v.crossed).count();
-                Some((
-                    person.slug.clone(),
-                    (
-                        member_record(person, votes, chamber),
-                        votes.len() as i64,
-                        crossed as i64,
-                    ),
-                ))
-            })
             .collect(),
     }
 }
@@ -101,7 +73,6 @@ pub async fn export(store: &Store, people: &[Person], dir: &std::path::Path) -> 
         "bill": template(&BILL_NOTES),
         "bill-memorandum": template(&MEMORANDUM_NOTES),
         "division": template(&DIVISION_CONTEXT),
-        "member": template(&MEMBER_NOTE),
     });
     std::fs::write(
         dir.join("templates.json"),
@@ -123,12 +94,6 @@ pub async fn export(store: &Store, people: &[Person], dir: &std::path::Path) -> 
                 .divisions
                 .iter()
                 .map(|(id, input)| ("division", id, input)),
-        )
-        .chain(
-            writable
-                .members
-                .iter()
-                .map(|(slug, (record, _, _))| ("member", slug, record)),
         );
     for (kind, id, input) in items {
         lines.push_str(&serde_json::to_string(&ExportedItem {
@@ -140,11 +105,10 @@ pub async fn export(store: &Store, people: &[Person], dir: &std::path::Path) -> 
     }
     std::fs::write(dir.join("items.jsonl"), lines)?;
     println!(
-        "summarise: exported {} bills, {} from memoranda, {} divisions and {} members to {}",
+        "summarise: exported {} bills, {} from memoranda and {} divisions to {}",
         writable.bills.len(),
         writable.memoranda.len(),
         writable.divisions.len(),
-        writable.members.len(),
         dir.display()
     );
     Ok(())
@@ -160,10 +124,9 @@ struct ImportedText {
 
 /// Brings back text written outside the nightly run, one JSON line per item
 /// ({"kind","id","text"}), checked as a model's reply would be: an item must
-/// still be one its job writes for, a context or note must say something,
-/// and a note may cite no number its record lacks. Accepted text is stored
-/// under the model that wrote it and the current prompt versions, so the
-/// nightly run leaves it be until the record moves on. Anything rejected is
+/// still be one its job writes for, and a context must say something.
+/// Accepted text is stored under the model that wrote it and the current
+/// prompt versions, so the nightly run leaves it be. Anything rejected is
 /// listed and fails the command once the rest is stored.
 pub async fn import(
     store: &Store,
@@ -218,32 +181,6 @@ pub async fn import(
             "division" if writable.divisions.contains_key(&item.id) && !text.is_empty() => {
                 store
                     .put_json(&ai_key(&item.id), &summary(SUMMARY_PROMPT_VERSION))
-                    .await?;
-            }
-            "member" if !text.is_empty() => {
-                let Some((record, votes, crossed)) = writable.members.get(&item.id) else {
-                    rejected.push(format!("member {}: no note is written for them", item.id));
-                    continue;
-                };
-                if let Some(n) = unrecorded_number(&text, record) {
-                    rejected.push(format!(
-                        "member {}: cites {n}, which is not in the record",
-                        item.id
-                    ));
-                    continue;
-                }
-                store
-                    .put_json(
-                        &note_key(&item.id),
-                        &AiPersonNote {
-                            text: text.clone(),
-                            model: model.to_string(),
-                            generated_at: crate::now_iso(),
-                            votes_considered: *votes,
-                            crossed_considered: *crossed,
-                            prompt_version: Some(NOTE_PROMPT_VERSION),
-                        },
-                    )
                     .await?;
             }
             kind => {
