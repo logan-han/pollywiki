@@ -19,6 +19,9 @@ fn request_cap() -> u32 {
         .unwrap_or(500)
 }
 
+/// The member list as last read, each with the party they sit with now.
+pub const PEOPLE_KEY: &str = "raw/tvfy/people.json";
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct TvfyPersonSummary {
     pub id: i64,
@@ -30,7 +33,6 @@ pub struct TvfyMemberSummary {
     pub name: TvfyName,
     pub electorate: String,
     pub house: House,
-    #[allow(dead_code)]
     pub party: String,
 }
 
@@ -187,9 +189,7 @@ async fn sync_with_key(
     };
 
     let tvfy_people_raw: Value = client.get("people", &[]).await?;
-    store
-        .put_json("raw/tvfy/people.json", &tvfy_people_raw)
-        .await?;
+    store.put_json(PEOPLE_KEY, &tvfy_people_raw).await?;
     let tvfy_people: Vec<TvfyPersonSummary> = serde_json::from_value(tvfy_people_raw)?;
     let crosswalk = match_people(&tvfy_people, people);
 

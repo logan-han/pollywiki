@@ -1111,3 +1111,101 @@ async fn derive_over_an_empty_store_writes_empty_bundles() {
         assert!(raw.trim().is_empty(), "{file} should be empty, got {raw}");
     }
 }
+
+#[tokio::test]
+async fn a_member_who_left_their_party_sits_where_they_sit_now() {
+    let reference: IndexMap<String, PartyReferenceEntry> =
+        serde_json::from_str(include_str!("../../../../data/reference/parties.json")).unwrap();
+    let member = |id: i64, group: &str| -> Person {
+        serde_json::from_value(serde_json::json!({
+            "slug": format!("member-{id}"), "name": format!("Member {id}"),
+            "house": "representatives", "group": group, "groupSlug": slugify(group),
+            "ids": { "tvfy": id }, "links": {},
+        }))
+        .unwrap()
+    };
+    let listed = |id: i64, party: &str| {
+        serde_json::json!({ "id": id, "latest_member": {
+            "name": { "first": "Member", "last": id.to_string() },
+            "electorate": "Sampleford", "house": "representatives", "party": party,
+        } })
+    };
+    const COALITION: &str = "Liberal-National Coalition";
+    // Each member as Wikidata has them, the label listed for them now, and
+    // the group they belong in. The Speaker's label names no party.
+    let cases = [
+        (COALITION, "Independent", "independent"),
+        (COALITION, "National Party", "liberal-national-coalition"),
+        (
+            COALITION,
+            "Pauline Hanson's One Nation Party",
+            "pauline-hansons-one-nation",
+        ),
+        (
+            "Australian Labor Party",
+            "Australia's Voice",
+            "australias-voice",
+        ),
+        (
+            "Australian Greens",
+            "Australian Labor Party",
+            "australian-labor-party",
+        ),
+        ("Australian Labor Party", "SPK", "australian-labor-party"),
+    ];
+    let store = Store::scratch("derive-tests", "changed-party");
+    let mut rows = Vec::new();
+    let mut people = Vec::new();
+    for (id, (group, party, _)) in (1..).zip(&cases) {
+        people.push(member(id, group));
+        rows.push(listed(id, party));
+    }
+    put(&store, PEOPLE_KEY, &serde_json::to_string(&rows).unwrap()).await;
+
+    let before = people.clone();
+    settle_parties(&store, &mut people, &reference).await;
+    for (person, (_, party, group)) in people.iter().zip(&cases) {
+        assert_eq!(person.group_slug, *group, "listed under {party}");
+    }
+    assert_eq!(people[2].group, "Pauline Hanson's One Nation");
+
+    // A list that changed shape leaves the parties as they were.
+    put(&store, PEOPLE_KEY, "{\"unexpected\":true}").await;
+    let mut people = before.clone();
+    settle_parties(&store, &mut people, &reference).await;
+    assert!(people
+        .iter()
+        .zip(&before)
+        .all(|(is, was)| is.group_slug == was.group_slug));
+}
+
+#[tokio::test]
+async fn an_independent_is_never_marked_against_a_party_majority() {
+    let store = seeded("independent").await;
+    // Marked as a crossing in the seeded division, as every independent who
+    // differs from most of the others is.
+    put(
+        &store,
+        "canonical/people/alex-paterson.json",
+        r#"{
+            "slug":"alex-paterson","name":"Alex Paterson","house":"representatives","state":"VIC",
+            "electorate":"sampleford","group":"Independent","groupSlug":"independent",
+            "ids":{},"links":{}}"#,
+    )
+    .await;
+    derive(&store).await.expect("derive");
+    let read = |raw: Option<String>| raw.expect("bundle");
+    let divisions: Vec<Division> = lines(&read(
+        store.get_raw("bundles/divisions.jsonl").await.unwrap(),
+    ));
+    assert!(divisions
+        .iter()
+        .flat_map(|d| &d.votes)
+        .all(|v| v.against_group_majority.is_none()));
+    let people: Vec<Person> = lines(&read(store.get_raw("bundles/people.jsonl").await.unwrap()));
+    let alex = people.iter().find(|p| p.slug == "alex-paterson").unwrap();
+    assert_eq!(
+        alex.stats.as_ref().expect("stats").against_group_majority,
+        0
+    );
+}

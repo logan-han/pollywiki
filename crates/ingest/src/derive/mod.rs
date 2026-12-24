@@ -8,7 +8,9 @@ use self::elections::{
     attach_elections, attach_electorate_records, find_candidate, latest_results,
 };
 use self::money::{attach_expenses, attach_person_funding, party_funding};
-use self::parties::{build_parties, party_reference, party_slug_for, PartyReferenceEntry};
+use self::parties::{
+    build_parties, party_reference, party_slug_for, settle_parties, PartyReferenceEntry,
+};
 use self::search::quick_search;
 use self::states::load_state_parliaments;
 use crate::manifest::read_manifest;
@@ -21,6 +23,7 @@ use crate::sources::legislation::ACTS_KEY;
 use crate::sources::states::bills::BillRoll;
 use crate::sources::states::photos::{photos_key, StatePhoto};
 use crate::sources::states::{StateReferenceEntry, StateRoll};
+use crate::sources::tvfy::{TvfyPersonSummary, PEOPLE_KEY};
 use crate::store::Store;
 use crate::summarise::{ai_key, bill_note_key, is_transcript, AiSummary};
 use anyhow::Result;
@@ -45,6 +48,8 @@ pub async fn derive(store: &Store) -> Result<()> {
         .load_all::<Electorate>("canonical/electorates/")
         .await?;
     let mut divisions = store.load_all::<Division>("canonical/divisions/").await?;
+    let reference = party_reference();
+    settle_parties(store, &mut people, &reference).await;
     clear_independents(&mut divisions, &people);
     let mut bills = store.load_all::<Bill>("canonical/bills/").await?;
     let elections = store
@@ -70,7 +75,6 @@ pub async fn derive(store: &Store) -> Result<()> {
     attach_expenses(store, &mut people).await?;
     compute_vote_stats(&mut people, &divisions);
     link_bills(&mut bills, &divisions);
-    let reference = party_reference();
     let disclosures: Disclosures = store.get_json(DISCLOSURES_KEY).await?.unwrap_or_default();
     let mut parties = build_parties(&people, &reference);
     let keys: Vec<String> = parties

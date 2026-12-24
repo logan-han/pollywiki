@@ -4,7 +4,7 @@
   "liberal-party-of-australia": { "name": "Liberal Party of Australia", "code": "LIB", "colour": "#1C4F9C", "aec": ["Liberal"], "aliases": ["Liberal", "Liberals", "Liberal Party"] },
   "national-party-of-australia": { "name": "National Party of Australia", "code": "NAT", "colour": "#00693C", "aec": ["The Nationals"], "aliases": ["The Nationals", "Nationals"] },
   "australian-greens": { "name": "Australian Greens", "code": "GRN", "colour": "#3A8A3E", "aec": ["The Greens"], "aliases": ["Greens", "Green", "GRN", "Greens SA", "The Australian Greens - Victoria"] },
-  "pauline-hansons-one-nation": { "name": "Pauline Hanson's One Nation", "code": "ON", "colour": "#C46A1F", "aec": ["One Nation"], "aliases": ["One Nation", "One Nation Victoria"] },
+  "pauline-hansons-one-nation": { "name": "Pauline Hanson's One Nation", "code": "ON", "colour": "#C46A1F", "aec": ["One Nation"], "aliases": ["One Nation", "One Nation Victoria", "Pauline Hanson's One Nation Party"] },
   "jacqui-lambie-network": { "name": "Jacqui Lambie Network", "code": "JLN", "colour": "#2E7E8A", "aec": ["Jacqui Lambie Network"] },
   "centre-alliance": { "name": "Centre Alliance", "code": "CA", "colour": "#C77A2B", "aec": ["Centre Alliance"] },
   "katters-australian-party": { "name": "Katter's Australian Party", "code": "KAP", "colour": "#8B0000", "aec": ["Katter's Australian Party (KAP)"], "aliases": ["KAP"] },

@@ -82,3 +82,61 @@ pub(super) fn build_parties(
     }
     groups.into_values().collect()
 }
+
+/// Puts each member with the party they sit with now. Wikidata gives the
+/// group a member was elected with and is slow to learn that they left it;
+/// They Vote For You follows the parliament's own lists, day by day. A label
+/// it uses for an office rather than a party (the Speaker's, the President's)
+/// matches no party and changes nothing.
+pub(super) async fn settle_parties(
+    store: &Store,
+    people: &mut [Person],
+    reference: &IndexMap<String, PartyReferenceEntry>,
+) {
+    // The list is another site's, kept raw, so one that changed shape costs
+    // only this and never the run.
+    let listed = store
+        .get_json::<Vec<TvfyPersonSummary>>(PEOPLE_KEY)
+        .await
+        .unwrap_or_else(|err| {
+            eprintln!("derive: members kept in the party Wikidata gives - {err:#}");
+            None
+        });
+    let sits_with: HashMap<i64, String> = listed
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.id, p.latest_member.party))
+        .collect();
+    for person in people {
+        let Some(label) = person.ids.tvfy.and_then(|id| sits_with.get(&id)) else {
+            continue;
+        };
+        let slug = federal_group(label, reference);
+        let Some(entry) = reference.get(&slug).filter(|_| slug != person.group_slug) else {
+            continue;
+        };
+        println!(
+            "derive: {} sits with {label}, not {}",
+            person.name, person.group
+        );
+        person.group = entry.name.clone().unwrap_or_else(|| label.clone());
+        person.group_slug = slug;
+    }
+}
+
+/// The group a party's members sit in federally, where the Coalition's
+/// parties sit as one.
+fn federal_group(label: &str, reference: &IndexMap<String, PartyReferenceEntry>) -> String {
+    const COALITION: [&str; 6] = [
+        "Liberal Party",
+        "National Party",
+        "Nationals",
+        "The Nationals",
+        "Liberal National Party",
+        "Country Liberal Party",
+    ];
+    match COALITION.contains(&label.trim()) {
+        true => "liberal-national-coalition".to_string(),
+        false => party_slug_for(label, reference),
+    }
+}

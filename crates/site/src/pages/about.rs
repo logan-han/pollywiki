@@ -293,7 +293,7 @@ pub fn methodology(data: &SiteData) -> Page {
         "<h2 id=\"in-brief\">Voting record in brief</h2>",
         "<p>Each member's page opens with a few counts of the votes listed on it, worked out as the page is built. The first is of third readings, the divisions that pass a bill. The second is of the bills and kinds of motion they voted on most often, with their ayes and noes. A bill's count takes in every division on it, amendments and debate limits as well as readings, so voting no most often on a bill is not the same as opposing it. The last is of votes against the majority of their own party, where there are any.</p>",
         "<h2>Chamber composition</h2>",
-        "<p>Seat counts group members by parliamentary group as recorded on Wikidata, which follows the official record: Coalition members are shown as one group. Counts reflect current sitting members, not the election result.</p>",
+        "<p>Seat counts group members by the party they sit with now: the group recorded on Wikidata, corrected by They Vote For You's current member list for anyone who has changed party since. Coalition members are shown as one group. Counts reflect current sitting members, not the election result.</p>",
         "<h2>Election percentages</h2>",
         "<p>First preference and two-candidate-preferred percentages are computed from AEC final totals per electorate. Candidate shares are of formal votes, the base the AEC's own percentages and swings use. Informal ballots are shown after the candidates as a share of all ballots cast, beside the AEC's swing in informality. Swing figures are the AEC's own published swings.</p>",
         "<h2>Senate results</h2>",
