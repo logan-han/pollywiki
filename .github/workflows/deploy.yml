@@ -22,9 +22,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # A nightly deploy brings new data to the same code, and the generator
+      # built from it last time will do.
+      - name: Reuse the generator built from this code
+        id: built
+        uses: actions/cache@v6
+        with:
+          path: target/release/pollywiki-site
+          key: site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/site/**', 'crates/schema/**') }}
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.built.outputs.cache-hit != 'true'
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.built.outputs.cache-hit != 'true'
+
+      - name: Build the generator
+        if: steps.built.outputs.cache-hit != 'true'
+        run: cargo build --release -p pollywiki-site
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
@@ -46,7 +61,7 @@ jobs:
           else
             echo "building from sample bundles"
           fi
-          cargo run --release -p pollywiki-site -- --out dist
+          ./target/release/pollywiki-site --out dist
 
       # A sync goes by size and time, and every build writes every file anew,
       # so on its own it would upload the whole site each time, and every
@@ -76,6 +91,8 @@ jobs:
       # left alone by --delete, so each later sync prunes its own prefix.
       - name: Sync to S3
         run: |
+          # The default of 10 takes eight minutes over a change to every page.
+          aws configure set default.s3.max_concurrent_requests 50
           aws s3 sync dist "s3://${{ vars.SITE_BUCKET }}" \
             --delete --exclude "img/*" --exclude "_assets/*" --exclude "og/*" \
             --cache-control "public,max-age=300"

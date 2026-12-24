@@ -24,28 +24,47 @@ concurrency:
   group: ingest
 
 jobs:
-  # The CodeBuild Lambda runner bills per second and caps builds at 15
-  # minutes, too tight to compile Rust there. This job builds the ingest
-  # binary in an Amazon Linux 2023 container matching the runner image.
-  build-au-binary:
+  # One binary for every job below. The CodeBuild Lambda runner bills per
+  # second and caps builds at 15 minutes, too tight to compile Rust there, so
+  # it is built in an Amazon Linux 2023 container matching that runner's
+  # image; it runs on the hosted ARM runner as well.
+  build:
     runs-on: ubuntu-24.04-arm
     container: amazonlinux:2023
     permissions:
       contents: read
     steps:
       - name: Install build tools
-        run: dnf install -y gcc tar gzip zstd
+        run: dnf install -y gcc tar gzip zstd findutils
 
       - uses: actions/checkout@v7
 
+      # Most nights run last night's code, and its binary will do.
+      - name: Hash the code
+        id: code
+        run: |
+          hash=$(find Cargo.toml Cargo.lock crates/ingest crates/schema -type f -print0 |
+            sort -z | xargs -0 sha256sum | sha256sum | cut -c1-32)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the binary built from it
+        id: built
+        uses: actions/cache@v6
+        with:
+          path: target/release/pollywiki-ingest
+          key: ingest-al2023-arm64-${{ steps.code.outputs.hash }}
+
       - name: Install Rust
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.built.outputs.cache-hit != 'true'
 
       - name: Build ingest binary
+        if: steps.built.outputs.cache-hit != 'true'
         run: cargo build --release -p pollywiki-ingest
 
       - uses: actions/upload-artifact@v7
@@ -59,7 +78,7 @@ jobs:
   # and territory parliaments' sites sit behind CDNs that have only answered
   # Australian traffic in testing, so they run here too.
   au-sources:
-    needs: build-au-binary
+    needs: build
     runs-on:
       - codebuild-pollywiki-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 14
@@ -100,8 +119,8 @@ jobs:
   # has read it, so a run cut short carries on the next night. It waits for
   # the job above so the two never write the sync manifest at once.
   state-bills:
-    needs: au-sources
-    if: always() && needs.build-au-binary.result == 'success'
+    needs: [build, au-sources]
+    if: always() && needs.build.result == 'success'
     runs-on:
       - codebuild-pollywiki-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 14
@@ -139,8 +158,8 @@ jobs:
   # the runner's 15 minutes. It waits for the bills job so no two jobs write
   # the sync manifest at once.
   aec:
-    needs: [build-au-binary, state-bills]
-    if: always() && needs.build-au-binary.result == 'success'
+    needs: [build, state-bills]
+    if: always() && needs.build.result == 'success'
     runs-on:
       - codebuild-pollywiki-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 14
@@ -170,9 +189,9 @@ jobs:
             --event "${{ inputs.event || '31496' }}"
 
   ingest:
-    needs: [au-sources, state-bills, aec]
-    if: always()
-    runs-on: ubuntu-24.04
+    needs: [build, au-sources, state-bills, aec]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
       actions: write
@@ -180,9 +199,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v7
+        with:
+          name: pollywiki-ingest-al2023-arm64
 
       - name: Configure AWS credentials (OIDC)
         id: creds
@@ -201,7 +220,8 @@ jobs:
           LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
           LANGFUSE_TRACING_ENVIRONMENT: production
         run: |
-          cargo run --release -p pollywiki-ingest -- all \
+          chmod +x ./pollywiki-ingest
+          ./pollywiki-ingest all \
             --store s3 \
             --sources "${{ inputs.sources || 'wikidata,ipea,aec-disclosures,boundaries,state-photos' }}"
 

@@ -32,7 +32,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build site against sample data
-        run: cargo run --release -p pollywiki-site -- --out dist
+        run: cargo run -p pollywiki-site -- --out dist
 
   coverage:
     runs-on: ubuntu-24.04
