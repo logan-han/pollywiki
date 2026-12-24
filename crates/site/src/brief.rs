@@ -3,8 +3,10 @@
 //! figure is counted here from the votes the page lists, so it is as current
 //! and as exact as they are.
 
+use crate::components::vote_bar;
 use crate::data::{division_path, format_date, PersonVote, SiteData};
 use crate::html::esc;
+use crate::pages::table_scroll;
 use indexmap::IndexMap;
 use pollywiki_schema::Vote;
 use regex::Regex;
@@ -99,8 +101,8 @@ fn looks_like_bill(s: &str) -> bool {
 /// Ayes and noes in one group of divisions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Count {
-    ayes: usize,
-    noes: usize,
+    ayes: i64,
+    noes: i64,
 }
 
 impl Count {
@@ -114,42 +116,31 @@ impl Count {
         }
         count
     }
-
-    fn total(&self) -> usize {
-        self.ayes + self.noes
-    }
-
-    /// "aye in 3 and no in 11", or the one side there is: "no in both".
-    fn words(&self) -> String {
-        let one_side = |side: &str, n: usize| match n {
-            2 => format!("{side} in both"),
-            _ => format!("{side} in all {n}"),
-        };
-        match (self.ayes, self.noes) {
-            (n, 0) => one_side("aye", n),
-            (0, n) => one_side("no", n),
-            (ayes, noes) => format!("aye in {ayes} and no in {noes}"),
-        }
-    }
 }
 
-/// A kind of motion in the words of a sentence: "divisions on ...".
+/// One line of the table: what was voted on, as HTML, and how.
+struct Line {
+    label: String,
+    count: Count,
+}
+
+/// A kind of motion in everyday words, to stand as a line's label.
 fn kind_words(kind: &str) -> String {
     match kind.to_lowercase().as_str() {
-        "order for the production of documents" => "orders to produce documents",
-        "reference" => "referring matters to committees",
-        "rearrangement" => "rearranging the day's business",
-        "consideration of legislation" => "bringing on or managing legislation",
-        "report" => "committee reports",
-        "appointment" => "appointing committees",
-        "membership" => "committee membership",
-        "reporting date" => "committee reporting dates",
-        "attempted censure" | "censure" => "censure motions",
-        "disallowance" => "disallowing regulations",
+        "order for the production of documents" => "Orders to produce documents",
+        "reference" => "Referring matters to committees",
+        "rearrangement" => "Rearranging the day's business",
+        "consideration of legislation" => "Bringing on or managing legislation",
+        "report" => "Committee reports",
+        "appointment" => "Appointing committees",
+        "membership" => "Committee membership",
+        "reporting date" => "Committee reporting dates",
+        "attempted censure" | "censure" => "Censure motions",
+        "disallowance" => "Disallowing regulations",
         "suspension of standing and sessional orders" | "suspension of standing orders" => {
-            "suspending standing orders"
+            "Suspending standing orders"
         }
-        other => return other.to_string(),
+        _ => return kind.to_string(),
     }
     .to_string()
 }
@@ -163,40 +154,58 @@ fn list(names: &[String]) -> String {
     }
 }
 
-/// The bill or bills a division was on, linked. Bills debated together share
-/// a division, whose title runs theirs together with commas.
-fn bills(data: &SiteData, subject: &str) -> String {
+/// The bills a division was on, each linked. Bills debated together share a
+/// division, whose title runs theirs together with commas.
+fn bills(data: &SiteData, subject: &str) -> Vec<String> {
     static BETWEEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(Bill(?: \(No\. \d+\))? \d{4}(?: \[No\. \d+\])?), ").unwrap()
     });
-    let split = BETWEEN.replace_all(subject, "$1\n");
-    let names: Vec<String> = split
+    BETWEEN
+        .replace_all(subject, "$1\n")
         .split('\n')
-        .map(|bill| format!("the {}", data.link_bill_titles(bill)))
-        .collect();
-    list(&names)
+        .map(|bill| data.link_bill_titles(bill))
+        .collect()
 }
 
-/// The brief, one fact to a line of HTML, and empty for a member with too few
-/// votes to say anything of. `votes` are newest first.
-pub fn facts(data: &SiteData, votes: &[PersonVote], independent: bool) -> Vec<String> {
+/// The brief as a page section, or nothing for a member with too few votes to
+/// say anything of. `votes` are newest first.
+pub fn section(data: &SiteData, votes: &[PersonVote], independent: bool) -> Option<String> {
     const MIN_VOTES: usize = 10;
     if votes.len() < MIN_VOTES {
-        return Vec::new();
+        return None;
     }
-    [
-        passing_bills(data, votes),
-        most_voted_on(data, votes),
-        crossings(votes).filter(|_| !independent),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    let lines: Vec<Line> = final_votes(data, votes)
+        .into_iter()
+        .chain(most_voted_on(data, votes))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut out = String::from("<h2 id=\"in-brief\">Voting record in brief</h2><p class=\"note\">Their votes on whether bills should pass, then what they voted on most. <a href=\"/about/methodology/#in-brief\">How this is counted.</a></p>");
+    out.push_str(&table_scroll("Voting record in brief"));
+    out.push_str("<table class=\"brief\"><thead data-pagefind-ignore><tr><th scope=\"col\">Divisions on</th><th class=\"num\" scope=\"col\">Aye</th><th class=\"num\" scope=\"col\">No</th><td aria-hidden=\"true\"></td></tr></thead><tbody>");
+    for Line { label, count } in &lines {
+        let zero = |n: i64| if n == 0 { " zero" } else { "" };
+        // The bar draws the two figures beside it, so it is not read out.
+        out.push_str(&format!(
+            "<tr><td>{label}</td><td class=\"num{}\">{}</td><td class=\"num{}\">{}</td><td class=\"bar\" aria-hidden=\"true\">{}</td></tr>",
+            zero(count.ayes),
+            count.ayes,
+            zero(count.noes),
+            count.noes,
+            vote_bar(count.ayes, count.noes, false)
+        ));
+    }
+    out.push_str("</tbody></table></div>");
+    if let Some(crossed) = crossings(votes).filter(|_| !independent) {
+        out.push_str(&format!("<p>{crossed}</p>"));
+    }
+    Some(out)
 }
 
 /// The third reading is the vote that passes a bill, so it says most of where
 /// a member stood on one. The bills on the rarer side are named.
-fn passing_bills(data: &SiteData, votes: &[PersonVote]) -> Option<String> {
+fn final_votes(data: &SiteData, votes: &[PersonVote]) -> Option<Line> {
     const NAMED: usize = 3;
     let passing: Vec<(&PersonVote, String)> = votes
         .iter()
@@ -208,86 +217,68 @@ fn passing_bills(data: &SiteData, votes: &[PersonVote]) -> Option<String> {
         })
         .collect();
     let count = Count::of(passing.iter().map(|(v, _)| *v));
-    if let [(vote, bill)] = passing.as_slice() {
-        return Some(format!(
-            "Took part in 1 vote to pass a bill (its third reading): {} on {}.",
-            side(vote.vote),
-            bills(data, bill)
-        ));
-    }
-    if count.total() == 0 {
-        return None;
-    }
-    let opening = format!(
-        "Took part in {} votes to pass a bill (third readings): {}",
-        count.total(),
-        count.words()
-    );
-    let rarer = if count.ayes < count.noes {
-        Vote::Aye
-    } else {
-        Vote::No
+    let mut label = match passing.len() {
+        0 => return None,
+        1 => "Passing a bill (its third reading)".to_string(),
+        _ => "Passing a bill (third readings)".to_string(),
+    };
+    // A lone vote is named whichever side it fell.
+    let rarer = match (count.ayes, count.noes) {
+        (ayes, noes) if ayes < noes && ayes > 0 || (ayes, noes) == (1, 0) => Vote::Aye,
+        _ => Vote::No,
     };
     let mut named: Vec<String> = Vec::new();
-    for (_, bill) in passing.iter().filter(|(v, _)| v.vote == rarer) {
-        let bill = bills(data, bill);
-        if !named.contains(&bill) {
-            named.push(bill);
+    for (_, subject) in passing.iter().filter(|(v, _)| v.vote == rarer) {
+        for bill in bills(data, subject) {
+            let bill = format!("the {bill}");
+            if !named.contains(&bill) {
+                named.push(bill);
+            }
         }
     }
-    let few = count.ayes != count.noes && (1..=NAMED).contains(&named.len());
-    Some(match few {
-        true => format!(
-            "{opening}. The {} on {}.",
-            votes_word(rarer, count),
+    if count.ayes != count.noes && (1..=NAMED).contains(&named.len()) {
+        let side = match rarer {
+            Vote::Aye => "Aye",
+            Vote::No => "No",
+        };
+        label.push_str(&format!(
+            " <span class=\"which\">{side} on {}</span>",
             list(&named)
-        ),
-        false => format!("{opening}."),
-    })
-}
-
-/// "no vote was" or "no votes were", for the side named after a count.
-fn votes_word(rarer: Vote, count: Count) -> String {
-    let n = match rarer {
-        Vote::Aye => count.ayes,
-        Vote::No => count.noes,
-    };
-    match n {
-        1 => format!("{} vote was", side(rarer)),
-        _ => format!("{} votes were", side(rarer)),
+        ));
     }
+    Some(Line { label, count })
 }
 
-/// The bills and kinds of motion they voted on most often, with both sides of
-/// each count.
-fn most_voted_on(data: &SiteData, votes: &[PersonVote]) -> Option<String> {
+/// The bills and kinds of motion they voted on most often.
+fn most_voted_on(data: &SiteData, votes: &[PersonVote]) -> Vec<Line> {
     const SHOWN: usize = 3;
     const MIN_DIVISIONS: usize = 3;
-    let mut groups: IndexMap<(String, bool), Vec<&PersonVote>> = IndexMap::new();
+    // By name whatever its capitals, which the record varies: "by 20 Per
+    // Cent" in one division's title is "by 20 per Cent" in the next.
+    let mut groups: IndexMap<String, (String, Vec<&PersonVote>)> = IndexMap::new();
     for vote in votes {
         let motion = parse_motion(&vote.division.name);
-        let key = match motion.subject.filter(|_| motion.bill) {
-            Some(bill) => (bill, true),
-            None => (kind_words(&motion.kind), false),
+        let (name, label) = match motion.subject.filter(|_| motion.bill) {
+            Some(bill) => (bill.to_lowercase(), list(&bills(data, &bill))),
+            None => {
+                let kind = kind_words(&motion.kind);
+                (kind.to_lowercase(), esc(&kind))
+            }
         };
-        groups.entry(key).or_default().push(vote);
+        let (_, group) = groups.entry(name).or_insert_with(|| (label, Vec::new()));
+        group.push(vote);
     }
     // A stable sort leaves the most recent first among equals.
-    groups.sort_by(|_, a, _, b| b.len().cmp(&a.len()));
-    let named: Vec<String> = groups
-        .iter()
+    groups.sort_by(|_, (_, a), _, (_, b)| b.len().cmp(&a.len()));
+    groups
+        .into_values()
         .filter(|(_, votes)| votes.len() >= MIN_DIVISIONS)
         .take(SHOWN)
-        .map(|((name, bill), votes)| {
-            let count = Count::of(votes.iter().copied());
-            let name = match bill {
-                true => bills(data, name),
-                false => esc(name),
-            };
-            format!("{name} (aye {}, no {})", count.ayes, count.noes)
+        .map(|(label, votes)| Line {
+            label,
+            count: Count::of(votes),
         })
-        .collect();
-    (!named.is_empty()).then(|| format!("Voted most often on {}.", list(&named)))
+        .collect()
 }
 
 /// The divisions where they voted against their party's majority, the newest
@@ -308,7 +299,10 @@ fn crossings(votes: &[PersonVote]) -> Option<String> {
             };
             format!(
                 "{} on <a href=\"{}\">{}</a> ({}{})",
-                side(v.vote),
+                match v.vote {
+                    Vote::Aye => "aye",
+                    Vote::No => "no",
+                },
                 division_path(v.division),
                 esc(matter),
                 esc(&stage),
@@ -331,13 +325,6 @@ fn crossings(votes: &[PersonVote]) -> Option<String> {
         "Voted against their party's majority {times}: {recently}{}.",
         list(&linked)
     ))
-}
-
-fn side(vote: Vote) -> &'static str {
-    match vote {
-        Vote::Aye => "aye",
-        Vote::No => "no",
-    }
 }
 
 #[cfg(test)]
@@ -429,8 +416,8 @@ mod tests {
         SiteData::load(&bundles, "https://pollywiki.test").expect("sample bundles load")
     }
 
-    /// The facts for votes given as a division's name, aye or not, crossed or
-    /// not, with plain text for links.
+    /// The section's lines, tags dropped, for votes given as a division's
+    /// name, aye or not, crossed or not.
     fn read(votes: &[(&str, bool, bool)], independent: bool) -> Vec<String> {
         let divisions: Vec<Division> = votes.iter().map(|(name, _, _)| division(name)).collect();
         let votes: Vec<PersonVote> = divisions
@@ -442,15 +429,25 @@ mod tests {
                 against_group_majority: *crossed,
             })
             .collect();
+        let Some(html) = section(&sample(), &votes, independent) else {
+            return Vec::new();
+        };
         let tag = Regex::new("<[^>]+>").unwrap();
-        facts(&sample(), &votes, independent)
-            .iter()
-            .map(|fact| tag.replace_all(fact, "").into_owned())
+        let (_, table) = html.split_once("<tbody>").expect("a table");
+        table
+            .replace("</td><td", "</td> | <td")
+            .split_inclusive("</tr>")
+            .map(|line| {
+                tag.replace_all(line, "")
+                    .trim_end_matches(" | ")
+                    .to_string()
+            })
+            .filter(|line| !line.is_empty())
             .collect()
     }
 
     #[test]
-    fn each_fact_is_a_count_of_the_votes() {
+    fn each_line_is_a_count_of_the_votes() {
         let detail = "Bills \u{2014} Alpha Bill 2026; Consideration in Detail";
         let mut votes = vec![
             ("Bills \u{2014} Alpha Bill 2026; Third Reading", true, false),
@@ -466,7 +463,13 @@ mod tests {
             ),
             ("Matters of Urgency \u{2014} Water", true, true),
         ];
-        votes.extend([(detail, false, false); 4]);
+        votes.extend([(detail, false, false); 3]);
+        // The same bill, its title capitalised another way.
+        votes.push((
+            "Bills \u{2014} ALPHA Bill 2026; Second Reading",
+            false,
+            false,
+        ));
         votes.extend(
             [(
                 "Documents \u{2014} Census; Order for the Production of Documents",
@@ -474,16 +477,19 @@ mod tests {
                 false,
             ); 3],
         );
+        let lines = [
+            "Passing a bill (third readings) No on the Beta Bill 2026 and the Gamma Levy Bill 2026 | 2 | 1",
+            "Alpha Bill 2026 | 1 | 4",
+            "Orders to produce documents | 3 | 0",
+        ];
+        let read_all = read(&votes, false);
+        assert_eq!(read_all[..3], lines);
         assert_eq!(
-            read(&votes, false),
-            [
-                "Took part in 3 votes to pass a bill (third readings): aye in 2 and no in 1. The no vote was on the Beta Bill 2026 and the Gamma Levy Bill 2026.",
-                "Voted most often on the Alpha Bill 2026 (aye 1, no 4) and orders to produce documents (aye 3, no 0).",
-                "Voted against their party's majority once: aye on Water (matters of urgency, 12 Aug 2026).",
-            ]
+            read_all[3],
+            "Voted against their party's majority once: aye on Water (matters of urgency, 12 Aug 2026)."
         );
         // An independent has no party majority to vote against.
-        assert_eq!(read(&votes, true).len(), 2);
+        assert_eq!(read(&votes, true), lines);
         assert!(
             read(&votes[..9], false).is_empty(),
             "too few votes to sum up"
@@ -491,23 +497,24 @@ mod tests {
     }
 
     #[test]
-    fn one_sided_and_level_counts_name_no_rarer_side() {
-        let third = |n: usize| format!("Bills \u{2014} Bill {n} Bill 2026; Third Reading");
-        let names: Vec<String> = (0..10).map(third).collect();
-        let all: Vec<(&str, bool, bool)> =
-            names.iter().map(|n| (n.as_str(), false, false)).collect();
-        assert_eq!(
-            read(&all, false),
-            ["Took part in 10 votes to pass a bill (third readings): no in all 10."]
-        );
-        let level: Vec<(&str, bool, bool)> = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.as_str(), i % 2 == 0, false))
+    fn one_sided_and_level_counts_name_no_bills() {
+        let names: Vec<String> = (0..10)
+            .map(|n| format!("Bills \u{2014} Bill {n} Bill 2026; Third Reading"))
             .collect();
+        let votes = |aye: fn(usize) -> bool| -> Vec<(&str, bool, bool)> {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.as_str(), aye(i), false))
+                .collect()
+        };
         assert_eq!(
-            read(&level, false),
-            ["Took part in 10 votes to pass a bill (third readings): aye in 5 and no in 5."]
+            read(&votes(|_| false), false),
+            ["Passing a bill (third readings) | 0 | 10"]
+        );
+        assert_eq!(
+            read(&votes(|i| i % 2 == 0), false),
+            ["Passing a bill (third readings) | 5 | 5"]
         );
     }
 }

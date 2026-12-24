@@ -95,7 +95,7 @@ fn filter_feedback(empty_message: &str) -> String {
 /// tab stop only while the table overflows. A region is a landmark, so every
 /// label must be unique on its page: use the section heading, or a short noun
 /// where the table has none.
-fn table_scroll(label: &str) -> String {
+pub(crate) fn table_scroll(label: &str) -> String {
     format!(
         "<div class=\"table-scroll\" role=\"region\" aria-label=\"{}\">",
         esc_attr(label)

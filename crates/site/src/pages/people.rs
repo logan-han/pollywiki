@@ -167,13 +167,8 @@ pub fn person_page(data: &SiteData, person: &Person) -> Page {
     .collect();
     body.push_str(&on_page_nav(&sections));
 
-    let facts = crate::brief::facts(data, &votes, independent);
-    if !facts.is_empty() {
-        body.push_str("<aside class=\"context-box\"><div class=\"context-top\" data-pagefind-ignore><span class=\"context-head\">Voting record in brief</span></div><div class=\"context-body\">");
-        for fact in &facts {
-            body.push_str(&format!("<p>{fact}</p>"));
-        }
-        body.push_str("</div><div class=\"context-credit\">Counted from the voting record below. <a href=\"/about/methodology/#in-brief\">How this works.</a></div></aside>");
+    if let Some(brief) = crate::brief::section(data, &votes, independent) {
+        body.push_str(&brief);
     }
 
     if let Some(background) = &person.background {

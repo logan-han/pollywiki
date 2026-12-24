@@ -156,7 +156,13 @@ pub fn ledger_row(division: &Division) -> String {
 /// leaves unsaid, such as the stage alone under the bill's own heading. The
 /// link still leads to the division and its full official name.
 pub fn ledger_row_labelled(division: &Division, label: &str) -> String {
-    ledger_li(division, &esc(&format_date(&division.date)), label, false)
+    ledger_li(
+        division,
+        &esc(&format_date(&division.date)),
+        label,
+        true,
+        false,
+    )
 }
 
 /// A row's date under a month divider, which already carries the year: the
@@ -172,18 +178,25 @@ pub fn month_day(date: &str) -> String {
 /// A ledger row under a month divider, which already carries the year: the
 /// date drops it, and the full date stays machine-readable in the <time>.
 pub fn ledger_row_in_month(division: &Division) -> String {
-    ledger_li(division, &month_day(&division.date), &division.name, false)
+    ledger_li(
+        division,
+        &month_day(&division.date),
+        &division.name,
+        true,
+        false,
+    )
 }
 
-/// A row in a division's sitting day, where every row shares the date: the
-/// division number takes the date column instead, so the day reads in the
-/// order it was voted. The division being read is in the list, marked
+/// A row in a division's sitting day, where every row shares the date and the
+/// chamber: the division number takes the date column instead, so the day
+/// reads in the order it was voted, and the titles have the chamber's room. The division being read is in the list, marked
 /// current and not linked to itself.
 pub fn sitting_day_row(division: &Division, current: bool) -> String {
     ledger_li(
         division,
         &format!("Division {}", division.number),
         &division.name,
+        false,
         current,
     )
 }
@@ -195,8 +208,14 @@ pub fn sitting_day_row(division: &Division, current: bool) -> String {
 /// carries no lower-cased copy of its title for the filter: the script reads
 /// the title itself, which spares the index a fifth of its weight. The label
 /// is what the title column shows; a current row shows it unlinked.
-fn ledger_li(division: &Division, when: &str, label: &str, current: bool) -> String {
-    let chamber = chamber_word(division.house);
+fn ledger_li(division: &Division, when: &str, label: &str, chamber: bool, current: bool) -> String {
+    let chamber = match chamber {
+        true => format!(
+            " <span class=\"ch\">{}</span>",
+            chamber_word(division.house)
+        ),
+        false => String::new(),
+    };
     let (attrs, what) = if current {
         (" aria-current=\"true\"", esc(label))
     } else {
@@ -206,7 +225,7 @@ fn ledger_li(division: &Division, when: &str, label: &str, current: bool) -> Str
         )
     };
     format!(
-        "<li data-house=\"{house}\"{attrs}><span class=\"when\">{when}</span> <span class=\"what\">{what}</span> <span class=\"tally\">{chip} <span class=\"ch\">{chamber}</span> <span class=\"fig\">{ayes}\u{2013}{noes}</span>{bar}</span></li>",
+        "<li data-house=\"{house}\"{attrs}><span class=\"when\">{when}</span> <span class=\"what\">{what}</span> <span class=\"tally\">{chip}{chamber} <span class=\"fig\">{ayes}\u{2013}{noes}</span>{bar}</span></li>",
         house = division.house,
         chip = result_chip(division.result),
         ayes = division.ayes,

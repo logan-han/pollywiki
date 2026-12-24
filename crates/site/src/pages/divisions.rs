@@ -258,11 +258,12 @@ pub fn division_page(data: &SiteData, division: &Division) -> Page {
         }
         body.push_str("</ul></div>");
     }
-    body.push_str("</div>");
+    body.push_str("</div></div></div>");
 
+    // Below the record and as wide as the page, so the titles keep to a line.
     if sitting_day.len() > 1 {
         body.push_str(&format!(
-            "<h2>Divisions this sitting day</h2><p class=\"note\">Every division the {} held that day, in order; the one on this page is marked.</p><ul class=\"ledger\">",
+            "<h2>Divisions this sitting day</h2><p class=\"note\">Every division the {} held that day, in order; the one on this page is marked.</p><ul class=\"ledger one-chamber\">",
             chamber_word(division.house)
         ));
         for d in &sitting_day {
@@ -270,7 +271,7 @@ pub fn division_page(data: &SiteData, division: &Division) -> Page {
         }
         body.push_str("</ul>");
     }
-    body.push_str("</div></div></article>");
+    body.push_str("</article>");
 
     // The page's sources. What "crossed" means is said beside the list that
     // uses the word, not down here.
