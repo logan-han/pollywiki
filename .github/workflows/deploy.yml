@@ -26,7 +26,7 @@ jobs:
       # built from it last time will do.
       - name: Reuse the generator built from this code
         id: built
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: target/release/pollywiki-site
           key: site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/site/**', 'crates/schema/**') }}
@@ -40,6 +40,16 @@ jobs:
       - name: Build the generator
         if: steps.built.outputs.cache-hit != 'true'
         run: cargo build --release -p pollywiki-site
+
+      # Kept as soon as it is built: the Rust cache clears the workspace's own
+      # binaries out of target/ when the job ends, before a cache step that
+      # saves then has its turn.
+      - name: Keep the generator
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/release/pollywiki-site
+          key: ${{ steps.built.outputs.cache-primary-key }}
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
