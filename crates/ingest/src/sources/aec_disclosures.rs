@@ -254,18 +254,11 @@ fn candidate_returns(csv: &str) -> Result<Vec<CandidateReturnRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
     use std::io::Write;
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/aec-disclosures-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("aec-disclosures-tests", name)
     }
 
     fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {

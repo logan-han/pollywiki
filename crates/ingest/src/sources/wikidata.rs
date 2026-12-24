@@ -1,8 +1,9 @@
 use crate::endpoints::Endpoints;
 use crate::http::{fetch_bytes, fetch_json};
 use crate::js_url::encode_uri_component;
-use crate::store::Store;
+use crate::store::{Store, IN_FLIGHT};
 use anyhow::Result;
+use futures::stream::{self, TryStreamExt};
 use indexmap::IndexMap;
 use pollywiki_schema::{
     slugify, House, PartyFacts, Person, PersonIds, PersonLinks, Photo, StateCode,
@@ -109,22 +110,9 @@ pub async fn sync_wikidata(store: &Store, endpoints: &Endpoints) -> Result<Vec<P
     let licences = fetch_commons_licences(&files, endpoints).await?;
     let mut people = people_from_members(endpoints, &members, &licences);
 
-    for person in &mut people {
-        if let Some(photo) = person.photo.as_mut() {
-            mirror_photo(store, photo, &format!("people/{}", person.slug), endpoints).await?;
-        }
-        // Other sources enrich people (e.g. the TVFY id crosswalk); merge rather
-        // than clobber what this source does not own.
-        let key = format!("canonical/people/{}.json", person.slug);
-        if let Some(existing) = store.get_json::<Person>(&key).await? {
-            let mut ids = existing.ids;
-            if person.ids.wikidata.is_some() {
-                ids.wikidata = person.ids.wikidata.clone();
-            }
-            person.ids = ids;
-        }
-        store.put_json(&key, person).await?;
-    }
+    stream::iter(people.iter_mut().map(Ok))
+        .try_for_each_concurrent(IN_FLIGHT, |person| store_person(store, person, endpoints))
+        .await?;
 
     // People are owned entirely by this source; prune entries it no longer
     // returns (renames, label fixes, and terms that ended before the records
@@ -143,6 +131,24 @@ pub async fn sync_wikidata(store: &Store, endpoints: &Endpoints) -> Result<Vec<P
 
     sync_party_facts(store, &people, endpoints).await?;
     Ok(people)
+}
+
+/// Mirrors a member's photo and files their record. Other sources enrich
+/// people (the TVFY id crosswalk, for one), so what this source does not own
+/// is merged from the record held rather than clobbered.
+async fn store_person(store: &Store, person: &mut Person, endpoints: &Endpoints) -> Result<()> {
+    if let Some(photo) = person.photo.as_mut() {
+        mirror_photo(store, photo, &format!("people/{}", person.slug), endpoints).await?;
+    }
+    let key = format!("canonical/people/{}.json", person.slug);
+    if let Some(existing) = store.get_json::<Person>(&key).await? {
+        let wikidata = person.ids.wikidata.take();
+        person.ids = existing.ids;
+        if wikidata.is_some() {
+            person.ids.wikidata = wikidata;
+        }
+    }
+    store.put_json(&key, person).await
 }
 
 /// Founding dates, websites and Wikipedia links for parliamentary groups.
@@ -533,17 +539,10 @@ fn commons_attribution(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/wikidata-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("wikidata-tests", name)
     }
 
     fn sparql(rows: serde_json::Value) -> String {

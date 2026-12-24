@@ -103,14 +103,3 @@ pub struct RollBill {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub act: Option<String>,
 }
-
-/// Every roll in the store, by state.
-pub async fn load_all(store: &Store) -> anyhow::Result<Vec<BillRoll>> {
-    let mut out = Vec::new();
-    for key in store.list(PREFIX).await? {
-        if let Some(roll) = store.get_json::<BillRoll>(&key).await? {
-            out.push(roll);
-        }
-    }
-    Ok(out)
-}

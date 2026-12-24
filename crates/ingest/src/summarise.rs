@@ -427,19 +427,11 @@ pub async fn summarise_with(store: &Store, people: &[Person], gemini: &Gemini) -
 
 /// Every division and bill in the store, the bills by id.
 async fn load_records(store: &Store) -> Result<(Vec<Division>, IndexMap<String, Bill>)> {
-    let keys = store.list("canonical/divisions/").await?;
-    let divisions: Vec<Division> = store
-        .get_json_many::<Division>(&keys)
+    let divisions = store.load_all("canonical/divisions/").await?;
+    let bills = store
+        .load_all::<Bill>("canonical/bills/")
         .await?
         .into_iter()
-        .flatten()
-        .collect();
-    let keys = store.list("canonical/bills/").await?;
-    let bills: IndexMap<String, Bill> = store
-        .get_json_many::<Bill>(&keys)
-        .await?
-        .into_iter()
-        .flatten()
         .map(|bill| (bill.id.clone(), bill))
         .collect();
     Ok((divisions, bills))
@@ -1421,12 +1413,7 @@ mod tests {
     use std::sync::Arc;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/summarise-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        crate::store::scratch_dir("summarise-tests", name)
     }
 
     fn new_store(name: &str) -> Store {

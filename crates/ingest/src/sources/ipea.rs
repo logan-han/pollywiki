@@ -241,17 +241,10 @@ fn cents(amount: &str) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/ipea-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("ipea-tests", name)
     }
 
     const HEADER: &str = "UniqueId,ReportingPeriodId,ReportingPeriod,OfficeCode,StateOrTerritory,Electorate,FullNameWithTitle,Party,Surname,FirstName,Role,HighLevelCategory,Amount";

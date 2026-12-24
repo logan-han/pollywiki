@@ -587,10 +587,8 @@ fn drafting_number(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Request, Response, TestServer};
     use serde_json::json;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -702,12 +700,7 @@ Forever) Amendment Bill 2025*</h1>
     const NON_GOVERNMENT: &str = "Example Non-government Introduction Bill 2026";
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/states-tests/qld-bills")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("states-tests/qld-bills", name)
     }
 
     fn wrapped(value: &str) -> Value {

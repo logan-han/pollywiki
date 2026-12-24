@@ -439,9 +439,7 @@ fn iso(day: NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -457,12 +455,7 @@ mod tests {
     const LAST_FUEL: &str = "A0000000000000000000000000000058";
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/state-bills-tests")
-            .join(format!("nt-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("state-bills-tests", &format!("nt-{name}"))
     }
 
     fn today() -> NaiveDate {

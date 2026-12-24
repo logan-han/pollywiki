@@ -432,17 +432,10 @@ fn svg_path(rings: &[Vec<(f64, f64)>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/boundaries-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("boundaries-tests", name)
     }
 
     fn square(x: f64, y: f64, size: f64) -> serde_json::Value {

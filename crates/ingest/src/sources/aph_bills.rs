@@ -540,17 +540,11 @@ pub fn dot_net_date(value: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{LocalStore, Store};
+    use crate::store::Store;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/aph-bill-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("aph-bill-tests", name)
     }
 
     fn list_item(id: &str, title: &str, updated: &str) -> serde_json::Value {

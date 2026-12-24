@@ -239,10 +239,8 @@ fn paragraphs(xml: &str) -> Vec<Paragraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
     use std::io::Write;
-    use std::path::PathBuf;
 
     /// A Word file of the given paragraphs, each a style and its text; a
     /// style of "table" puts the text in a table cell instead.
@@ -371,12 +369,7 @@ mod tests {
     }
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/aph-memoranda-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("aph-memoranda-tests", name)
     }
 
     fn detail(word: &str) -> serde_json::Value {

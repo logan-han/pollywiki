@@ -652,7 +652,6 @@ fn resolve(base: &str, href: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -935,11 +934,7 @@ mod tests {
     }
 
     fn scratch_store(name: &str) -> Store {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/states-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("states-tests", name)
     }
 
     fn bill<'a>(roll: &'a BillRoll, number: &str) -> &'a RollBill {

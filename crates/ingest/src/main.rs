@@ -14,8 +14,10 @@ mod test_http;
 
 use anyhow::Result;
 use endpoints::Endpoints;
+use futures::future::{try_join_all, FutureExt, LocalBoxFuture, TryFutureExt};
 use manifest::record_sync;
 use pollywiki_schema::Person;
+use std::future::Future;
 use store::{LocalStore, S3Store, Store};
 
 const USAGE: &str = "usage: pollywiki-ingest <sync|summarise|derive|all> [options]
@@ -264,6 +266,55 @@ impl Failed {
     }
 }
 
+/// One pass over the sources a run was asked for. Each is recorded as it
+/// finishes, under a lock, since the sync manifest is one file.
+struct Pass<'a> {
+    store: &'a Store,
+    sources: &'a [String],
+    failed: tokio::sync::Mutex<Failed>,
+}
+
+impl Pass<'_> {
+    fn asked_for(&self, names: &[&str]) -> bool {
+        self.sources.iter().any(|s| names.contains(&s.as_str()))
+    }
+
+    /// Runs a source if any of `names` asked for it, and records it under the
+    /// first of them, which is the name that runs it alone.
+    fn run<'f>(
+        &'f self,
+        names: &'f [&'f str],
+        source: impl Future<Output = Result<()>> + 'f,
+    ) -> LocalBoxFuture<'f, Result<()>> {
+        self.run_if_read(names, source.map_ok(|()| true))
+    }
+
+    /// The same for a source that may have nothing to read, and says whether
+    /// it did: one that did not leaves no sync record, so nothing claims it
+    /// was read. Each source is boxed as it comes, or a pass over all of them
+    /// would be one future too big for a thread's stack.
+    fn run_if_read<'f>(
+        &'f self,
+        names: &'f [&'f str],
+        source: impl Future<Output = Result<bool>> + 'f,
+    ) -> LocalBoxFuture<'f, Result<()>> {
+        let source = source.boxed_local();
+        async move {
+            if !self.asked_for(names) {
+                return Ok(());
+            }
+            let outcome = source.await;
+            let mut failed = self.failed.lock().await;
+            record_outcome(self.store, names[0], outcome, &mut failed).await
+        }
+        .boxed_local()
+    }
+}
+
+/// Runs the named sources. Those that build on one another run in order and
+/// the rest at the same time: nearly all of a source's time is spent waiting
+/// on a host of its own, and requests to one host are paced however many
+/// sources ask (see `polite_fetch`).
 async fn sync_pass(
     store: &Store,
     sources: &[String],
@@ -271,139 +322,149 @@ async fn sync_pass(
     rebuild: bool,
     endpoints: &Endpoints,
 ) -> Result<Failed> {
-    let mut people: Vec<Person> = Vec::new();
-    let mut failed = Failed::default();
+    use sources::*;
+    let pass = Pass {
+        store,
+        sources,
+        failed: Default::default(),
+    };
+    let state_reference = std::sync::LazyLock::new(states::reference);
 
-    let has = |name: &str| sources.iter().any(|s| s == name);
-
-    if has("wikidata") {
-        let outcome = sources::wikidata::sync_wikidata(store, endpoints)
-            .await
-            .map(|found| {
-                people = found;
-                true
-            });
-        record_outcome(store, "wikidata", outcome, &mut failed).await?;
-    }
-    if has("aec") {
+    // Each of these adds to the members the one before it filed.
+    let members = async {
+        let mut people: Vec<Person> = Vec::new();
+        pass.run(&["wikidata"], async {
+            people = wikidata::sync_wikidata(store, endpoints).await?;
+            Ok(())
+        })
+        .await?;
+        pass.run(&["handbook"], async {
+            if people.is_empty() {
+                people = load_people(store).await?;
+            }
+            handbook::sync_handbook(store, &mut people, endpoints).await
+        })
+        .await?;
+        if pass.asked_for(&["tvfy"]) && std::env::var("TVFY_API_KEY").is_err() && !rebuild {
+            println!("tvfy: skipped (TVFY_API_KEY not set)");
+            return Ok(());
+        }
+        pass.run(&["tvfy"], async {
+            if people.is_empty() {
+                people = load_people(store).await?;
+            }
+            tvfy::sync_tvfy(store, &mut people, rebuild, endpoints).await
+        })
+        .await
+    };
+    // The profiles are read for the electorates the results name.
+    let electorates = async {
         let events = if event == "all" {
-            sources::aec::all_event_ids()
+            aec::all_event_ids()
         } else {
             event.to_string()
         };
         for id in events.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let outcome = sources::aec::sync_aec(store, id, endpoints).await;
-            if outcome.is_err() {
-                failed.events.push(id.to_string());
-            }
-            record_outcome(store, "aec", outcome.map(|()| true), &mut failed).await?;
+            pass.run(&["aec"], async {
+                let outcome = aec::sync_aec(store, id, endpoints).await;
+                if outcome.is_err() {
+                    pass.failed.lock().await.events.push(id.to_string());
+                }
+                outcome
+            })
+            .await?;
         }
-    }
-    // Recorded as aph-bills, which runs it too, as a second try does.
-    if has("aph") || has("aph-bills") {
-        let outcome = sources::aph_bills::sync_aph_bills(
-            store,
-            sources::aph_bills::CURRENT_PARLIAMENT,
-            endpoints,
+        pass.run(
+            &["aec-profiles"],
+            aec_profiles::sync_aec_profiles(store, "31496", endpoints),
         )
-        .await;
-        record_outcome(store, "aph-bills", outcome.map(|()| true), &mut failed).await?;
-    }
-    // The earlier parliaments' bills, read once by hand: no nightly run
-    // renews them, so they keep no sync record that would go stale.
-    if has("aph-history") {
-        if let Err(err) = sources::aph_bills::sync_aph_history(store, endpoints).await {
-            failed.unrecorded += 1;
-            eprintln!("aph-history: FAILED - {err}");
-        }
-    }
-    if has("handbook") {
-        if people.is_empty() {
-            people = load_people(store).await?;
-        }
-        let outcome = sources::handbook::sync_handbook(store, &mut people, endpoints).await;
-        record_outcome(store, "handbook", outcome.map(|()| true), &mut failed).await?;
-    }
-    if has("legislation") {
-        let outcome = sources::legislation::sync_legislation(store, endpoints).await;
-        record_outcome(store, "legislation", outcome.map(|()| true), &mut failed).await?;
-    }
-    if has("aec-disclosures") {
-        let outcome = sources::aec_disclosures::sync_aec_disclosures(store, endpoints).await;
-        record_outcome(
-            store,
-            "aec-disclosures",
-            outcome.map(|()| true),
-            &mut failed,
+        .await
+    };
+    // The Register's Acts are joined to the bills stored.
+    let bills = async {
+        pass.run(
+            &["aph-bills", "aph"],
+            aph_bills::sync_aph_bills(store, aph_bills::CURRENT_PARLIAMENT, endpoints),
         )
         .await?;
-    }
-    if has("boundaries") {
-        let outcome = sources::boundaries::sync_boundaries(store, endpoints).await;
-        record_outcome(store, "boundaries", outcome.map(|()| true), &mut failed).await?;
-    }
-    if has("ipea") {
-        let outcome = sources::ipea::sync_ipea(store, endpoints).await;
-        record_outcome(store, "ipea", outcome.map(|()| true), &mut failed).await?;
-    }
-    if has("aec-profiles") {
-        let outcome = sources::aec_profiles::sync_aec_profiles(store, "31496", endpoints).await;
-        record_outcome(store, "aec-profiles", outcome.map(|()| true), &mut failed).await?;
-    }
-    // "states" runs every parliament; each is recorded, and can be run, alone.
-    let mut state_reference = None;
-    for code in pollywiki_schema::STATES {
-        let Some(state) = pollywiki_schema::StateCode::parse(code) else {
-            continue;
-        };
-        let name = sources::states::source_name(state);
-        if has("states") || has(&name) {
-            let reference = state_reference.get_or_insert_with(sources::states::reference);
-            let outcome =
-                sources::states::sync_state(store, state, reference.get(code), endpoints).await;
-            // A parliament that cannot be read leaves no sync record, so
-            // nothing claims its list was read.
-            record_outcome(store, &name, outcome, &mut failed).await?;
-        }
-    }
-    // "state-bills" reads every parliament's bills; each is recorded, and can
-    // be run, alone.
-    for code in pollywiki_schema::STATES {
-        let Some(state) = pollywiki_schema::StateCode::parse(code) else {
-            continue;
-        };
-        let name = sources::states::bills::source_name(state);
-        if has("state-bills") || has(&name) {
-            let reference = state_reference.get_or_insert_with(sources::states::reference);
-            let outcome = sources::states::bills::sync_state_bills(
-                store,
-                state,
-                reference.get(code),
-                endpoints,
-            )
-            .await;
-            // No reader for this parliament yet: nothing claims a read.
-            record_outcome(store, &name, outcome, &mut failed).await?;
-        }
-    }
-    // After the parliaments, so a run that reads both finds today's members.
-    if has("state-photos") {
-        let reference = state_reference.get_or_insert_with(sources::states::reference);
-        let outcome = sources::states::photos::sync_state_photos(store, reference, endpoints).await;
-        record_outcome(store, "state-photos", outcome.map(|()| true), &mut failed).await?;
-    }
-    if has("tvfy") {
-        if std::env::var("TVFY_API_KEY").is_ok() || rebuild {
-            if people.is_empty() {
-                people = load_people(store).await?;
+        // The earlier parliaments' bills, read once by hand: no nightly run
+        // renews them, so they keep no sync record that would go stale.
+        if pass.asked_for(&["aph-history"]) {
+            if let Err(err) = aph_bills::sync_aph_history(store, endpoints).await {
+                pass.failed.lock().await.unrecorded += 1;
+                eprintln!("aph-history: FAILED - {err}");
             }
-            let outcome = sources::tvfy::sync_tvfy(store, &mut people, rebuild, endpoints).await;
-            record_outcome(store, "tvfy", outcome.map(|()| true), &mut failed).await?;
-        } else {
-            println!("tvfy: skipped (TVFY_API_KEY not set)");
         }
-    }
-    Ok(failed)
+        pass.run(
+            &["legislation"],
+            legislation::sync_legislation(store, endpoints),
+        )
+        .await
+    };
+    // "states" runs every parliament; each is recorded, and can be run, alone.
+    // The photos come after them, so a run that reads both finds today's
+    // members.
+    let state_members = async {
+        try_join_all(state_codes().map(|state| {
+            let reference = &state_reference;
+            let pass = &pass;
+            async move {
+                pass.run_if_read(&[&states::source_name(state), "states"], async {
+                    states::sync_state(store, state, reference.get(state.as_str()), endpoints).await
+                })
+                .await
+            }
+        }))
+        .await?;
+        pass.run(&["state-photos"], async {
+            states::photos::sync_state_photos(store, &state_reference, endpoints).await
+        })
+        .await
+    };
+    // "state-bills" likewise.
+    let state_bills = try_join_all(state_codes().map(|state| {
+        let reference = &state_reference;
+        let pass = &pass;
+        async move {
+            pass.run_if_read(
+                &[&states::bills::source_name(state), "state-bills"],
+                async {
+                    states::bills::sync_state_bills(
+                        store,
+                        state,
+                        reference.get(state.as_str()),
+                        endpoints,
+                    )
+                    .await
+                },
+            )
+            .await
+        }
+    }));
+
+    futures::try_join!(
+        members,
+        electorates,
+        bills,
+        state_members,
+        state_bills,
+        pass.run(
+            &["aec-disclosures"],
+            aec_disclosures::sync_aec_disclosures(store, endpoints)
+        ),
+        pass.run(
+            &["boundaries"],
+            boundaries::sync_boundaries(store, endpoints)
+        ),
+        pass.run(&["ipea"], ipea::sync_ipea(store, endpoints)),
+    )?;
+    Ok(pass.failed.into_inner())
+}
+
+fn state_codes() -> impl Iterator<Item = pollywiki_schema::StateCode> {
+    pollywiki_schema::STATES
+        .into_iter()
+        .filter_map(pollywiki_schema::StateCode::parse)
 }
 
 /// What a source's run leaves: an ok record and line when it read, a failed
@@ -438,13 +499,7 @@ async fn record_outcome(
 }
 
 async fn load_people(store: &Store) -> Result<Vec<Person>> {
-    let mut people = Vec::new();
-    for key in store.list("canonical/people/").await? {
-        if let Some(person) = store.get_json::<Person>(&key).await? {
-            people.push(person);
-        }
-    }
-    Ok(people)
+    store.load_all("canonical/people/").await
 }
 
 async fn make_store(kind: &str) -> Result<Store> {
@@ -488,7 +543,6 @@ mod orchestration_tests {
 
     use super::*;
     use crate::manifest::read_manifest;
-    use crate::store::LocalStore;
     use crate::test_http::{Request, Response, TestServer};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -510,12 +564,7 @@ mod orchestration_tests {
     ];
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/orchestration-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("orchestration-tests", name)
     }
 
     fn options(sources: &[&str], rebuild: bool) -> Options {

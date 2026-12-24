@@ -10,8 +10,9 @@ use crate::js_url::encode_uri_component;
 use crate::sources::wikidata::{
     binding_value, commons_file, fetch_commons_licences, mirror_photo, thumb_url, FREE_LICENCES,
 };
-use crate::store::Store;
+use crate::store::{Store, IN_FLIGHT};
 use anyhow::Result;
+use futures::stream::{self, TryStreamExt};
 use indexmap::IndexMap;
 use pollywiki_schema::{slugify, Photo, StateCode, STATES};
 use serde::{Deserialize, Serialize};
@@ -237,30 +238,33 @@ pub async fn sync_state_photos(
 
         let files: Vec<String> = found.iter().map(|f| f.3.to_string()).collect();
         let licences = fetch_commons_licences(&files, endpoints).await?;
-        let mut photos: Vec<StatePhoto> = Vec::new();
-        for (chamber, name, qid, file) in found {
-            let Some(licence) = licences
-                .get(file)
-                .filter(|l| FREE_LICENCES.is_match(&l.licence))
-            else {
-                continue;
-            };
-            let mut photo = Photo {
-                commons_file: file.to_string(),
-                url: thumb_url(endpoints, file, 400),
-                licence: licence.licence.clone(),
-                attribution: licence.attribution.clone(),
-                thumb: None,
-                thumb_large: None,
-            };
-            mirror_photo(store, &mut photo, &format!("states/{qid}"), endpoints).await?;
-            photos.push(StatePhoto {
-                chamber: chamber.to_string(),
-                name: name.to_string(),
-                wikidata: qid.to_string(),
-                photo,
-            });
-        }
+        let mut photos: Vec<StatePhoto> = found
+            .into_iter()
+            .filter_map(|(chamber, name, qid, file)| {
+                let licence = licences
+                    .get(file)
+                    .filter(|l| FREE_LICENCES.is_match(&l.licence))?;
+                Some(StatePhoto {
+                    chamber: chamber.to_string(),
+                    name: name.to_string(),
+                    wikidata: qid.to_string(),
+                    photo: Photo {
+                        commons_file: file.to_string(),
+                        url: thumb_url(endpoints, file, 400),
+                        licence: licence.licence.clone(),
+                        attribution: licence.attribution.clone(),
+                        thumb: None,
+                        thumb_large: None,
+                    },
+                })
+            })
+            .collect();
+        stream::iter(photos.iter_mut().map(Ok))
+            .try_for_each_concurrent(IN_FLIGHT, |held: &mut StatePhoto| async move {
+                let name = format!("states/{}", held.wikidata);
+                mirror_photo(store, &mut held.photo, &name, endpoints).await
+            })
+            .await?;
         store.put_json(&photos_key(state), &photos).await?;
         println!(
             "state-photos: {} photos of {members} {state} members",
@@ -274,9 +278,7 @@ pub async fn sync_state_photos(
 mod tests {
     use super::*;
     use crate::sources::states::{RollChamber, RollMember};
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     const VIC_ASSEMBLY: &str = "Q18534408";
 
@@ -410,12 +412,7 @@ mod tests {
     }
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/state-photos-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("state-photos-tests", name)
     }
 
     fn member(name: &str, seat: &str) -> RollMember {

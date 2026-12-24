@@ -2,18 +2,22 @@
 //! the local one mirrors the same key layout under .store/ for development.
 
 use anyhow::{Context, Result};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub enum Store {
     Local(LocalStore),
     S3(S3Store),
 }
 
-/// Reads a bulk load keeps in flight at once. Read one at a time, the
-/// nightly run spent most of its half hour waiting on S3.
-const CONCURRENT_READS: usize = 32;
+/// Requests kept in flight at once wherever many records are read or written.
+/// The hosted runners are an ocean away from the bucket, so taken one at a
+/// time a few hundred records are a minute of waiting.
+pub const IN_FLIGHT: usize = 32;
 
 impl Store {
     pub async fn put_raw(&self, key: &str, body: &[u8]) -> Result<()> {
@@ -40,25 +44,45 @@ impl Store {
     }
 
     /// Many records at once, in the order asked, each `None` where absent.
+    /// S3 is asked for each of them once a run: summarising and deriving read
+    /// the same bills, divisions and notes one after the other.
     pub async fn get_json_many<T: DeserializeOwned>(
         &self,
         keys: &[String],
     ) -> Result<Vec<Option<T>>> {
-        use futures::stream::{self, StreamExt, TryStreamExt};
         stream::iter(keys)
-            .map(|key| self.get_json::<T>(key))
-            .buffered(CONCURRENT_READS)
+            .map(|key| async move {
+                match self {
+                    Store::Local(_) => self.get_json(key).await,
+                    Store::S3(s) => s
+                        .get_kept(key)
+                        .await?
+                        .map(|raw| parse(key, &raw))
+                        .transpose(),
+                }
+            })
+            .buffered(IN_FLIGHT)
             .try_collect()
             .await
     }
 
+    /// Every JSON record under a prefix, in the order of their keys.
+    pub async fn load_all<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<T>> {
+        let mut keys = self.list(prefix).await?;
+        keys.retain(|key| key.ends_with(".json"));
+        Ok(self
+            .get_json_many(&keys)
+            .await?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
     pub async fn get_json<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        match self.get_raw(key).await? {
-            None => Ok(None),
-            Some(raw) => Ok(Some(
-                serde_json::from_str(&raw).with_context(|| format!("parsing {key}"))?,
-            )),
-        }
+        self.get_raw(key)
+            .await?
+            .map(|raw| parse(key, &raw))
+            .transpose()
     }
 
     pub async fn list(&self, prefix: &str) -> Result<Vec<String>> {
@@ -74,6 +98,10 @@ impl Store {
             Store::S3(s) => s.delete(key).await,
         }
     }
+}
+
+fn parse<T: DeserializeOwned>(key: &str, raw: &str) -> Result<T> {
+    serde_json::from_str(raw).with_context(|| format!("parsing {key}"))
 }
 
 fn pretty_json<T: Serialize>(value: &T) -> Result<String> {
@@ -166,6 +194,8 @@ pub struct S3Store {
     client: aws_sdk_s3::Client,
     bucket: String,
     prefix: String,
+    /// What bulk reads have brought back, by key, until the key is written.
+    kept: Mutex<HashMap<String, Option<Arc<str>>>>,
 }
 
 /// Splits "bucket" or "bucket/prefix" into the bucket and a key prefix that
@@ -191,11 +221,20 @@ impl S3Store {
             .region(aws_config::Region::new(region))
             .load()
             .await;
-        Ok(S3Store {
-            client: aws_sdk_s3::Client::new(&config),
+        Ok(S3Store::over(
+            aws_sdk_s3::Client::new(&config),
             bucket,
             prefix,
-        })
+        ))
+    }
+
+    fn over(client: aws_sdk_s3::Client, bucket: String, prefix: String) -> Self {
+        S3Store {
+            client,
+            bucket,
+            prefix,
+            kept: Mutex::default(),
+        }
     }
 
     /// The same store against a client the caller configured. Tests point one
@@ -203,14 +242,24 @@ impl S3Store {
     #[cfg(test)]
     fn with_client(client: aws_sdk_s3::Client, bucket_with_prefix: &str) -> Result<Self> {
         let (bucket, prefix) = split_bucket(bucket_with_prefix)?;
-        Ok(S3Store {
-            client,
-            bucket,
-            prefix,
-        })
+        Ok(S3Store::over(client, bucket, prefix))
+    }
+
+    /// A record as a bulk read last found it, asked of S3 the first time.
+    async fn get_kept(&self, key: &str) -> Result<Option<Arc<str>>> {
+        if let Some(kept) = self.kept.lock().unwrap().get(key) {
+            return Ok(kept.clone());
+        }
+        let read: Option<Arc<str>> = self.get_raw(key).await?.map(Arc::from);
+        self.kept
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), read.clone());
+        Ok(read)
     }
 
     async fn put_raw(&self, key: &str, body: &[u8]) -> Result<()> {
+        self.kept.lock().unwrap().remove(key);
         self.client
             .put_object()
             .bucket(&self.bucket)
@@ -247,6 +296,7 @@ impl S3Store {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        self.kept.lock().unwrap().remove(key);
         self.client
             .delete_object()
             .bucket(&self.bucket)
@@ -281,6 +331,26 @@ impl S3Store {
         }
         keys.sort();
         Ok(keys)
+    }
+}
+
+/// An empty directory of a test's own, under target/.
+#[cfg(test)]
+pub fn scratch_dir(area: &str, name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(area)
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+#[cfg(test)]
+impl Store {
+    /// A local store over an empty directory of a test's own.
+    pub fn scratch(area: &str, name: &str) -> Store {
+        Store::Local(LocalStore::new(scratch_dir(area, name)))
     }
 }
 
@@ -358,12 +428,7 @@ mod local_tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/store-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        scratch_dir("store-tests", name)
     }
 
     #[tokio::test]
@@ -549,6 +614,35 @@ mod s3_tests {
                 other => xml(400, format!("<Error><Code>{other}</Code></Error>")),
             }
         })
+    }
+
+    #[tokio::test]
+    async fn a_bulk_read_asks_s3_once_until_its_key_is_written() {
+        let objects = Objects::default();
+        let server = stub_s3(objects.clone());
+        let store = s3_store(&server.base, "bucket/data");
+        store.put_json("canonical/a.json", &1).await.unwrap();
+        let keys = ["canonical/a.json", "canonical/absent.json"].map(str::to_string);
+        let asked = || {
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.method == "GET")
+                .count()
+        };
+
+        for _ in 0..2 {
+            let read = store.get_json_many::<i64>(&keys).await.unwrap();
+            assert_eq!(read, [Some(1), None]);
+        }
+        assert_eq!(asked(), 2, "one read of each key, the absent one included");
+
+        // A key written since is asked for again, and so is one deleted.
+        store.put_json("canonical/absent.json", &2).await.unwrap();
+        store.delete("canonical/a.json").await.unwrap();
+        let read = store.get_json_many::<i64>(&keys).await.unwrap();
+        assert_eq!(read, [None, Some(2)]);
+        assert_eq!(asked(), 4);
     }
 
     fn s3_store(base: &str, bucket_with_prefix: &str) -> Store {

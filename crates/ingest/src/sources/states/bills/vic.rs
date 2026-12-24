@@ -541,7 +541,6 @@ fn day(date: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
@@ -549,11 +548,7 @@ mod tests {
     const SEARCH: &str = "/vic-legislation/api/tide/elasticsearch/content-legislation-vic-gov-au__production__sapi_node/_search";
 
     fn new_store(name: &str) -> Store {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/states-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("states-tests", name)
     }
 
     /// A bill as the site holds it: its entry in the search, and its page.

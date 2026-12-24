@@ -46,12 +46,7 @@ pub async fn sync_aec_profiles(
     current_event: &str,
     endpoints: &Endpoints,
 ) -> Result<()> {
-    let mut electorates: Vec<Electorate> = Vec::new();
-    for key in store.list("canonical/electorates/").await? {
-        if let Some(e) = store.get_json::<Electorate>(&key).await? {
-            electorates.push(e);
-        }
-    }
+    let electorates: Vec<Electorate> = store.load_all("canonical/electorates/").await?;
     if electorates.is_empty() {
         return Err(anyhow!("aec-profiles: no electorates in store yet"));
     }
@@ -273,17 +268,10 @@ fn age_days(iso: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::path::PathBuf;
 
     fn new_store(name: &str) -> Store {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/aec-profile-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("aec-profile-tests", name)
     }
 
     async fn seed_electorate(store: &Store, slug: &str, name: &str, state: &str) {

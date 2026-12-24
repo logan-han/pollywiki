@@ -53,12 +53,16 @@ fn party_reference() -> IndexMap<String, PartyReferenceEntry> {
 /// Turns canonical entities into the precomputed bundles the site build reads.
 /// Everything expensive happens here so page templates only render.
 pub async fn derive(store: &Store) -> Result<()> {
-    let mut people = load_all::<Person>(store, "canonical/people/").await?;
-    let mut electorates = load_all::<Electorate>(store, "canonical/electorates/").await?;
-    let mut divisions = load_all::<Division>(store, "canonical/divisions/").await?;
-    let mut bills = load_all::<Bill>(store, "canonical/bills/").await?;
-    let elections = load_all::<ElectorateResult>(store, "canonical/elections/").await?;
-    let senate = load_all::<SenateResult>(store, "canonical/senate/").await?;
+    let mut people = store.load_all::<Person>("canonical/people/").await?;
+    let mut electorates = store
+        .load_all::<Electorate>("canonical/electorates/")
+        .await?;
+    let mut divisions = store.load_all::<Division>("canonical/divisions/").await?;
+    let mut bills = store.load_all::<Bill>("canonical/bills/").await?;
+    let elections = store
+        .load_all::<ElectorateResult>("canonical/elections/")
+        .await?;
+    let senate = store.load_all::<SenateResult>("canonical/senate/").await?;
 
     seat_members(&mut people, &mut electorates);
     attach_division_context(store, &mut divisions, &people).await?;
@@ -81,13 +85,13 @@ pub async fn derive(store: &Store) -> Result<()> {
     let reference = party_reference();
     let disclosures: Disclosures = store.get_json(DISCLOSURES_KEY).await?.unwrap_or_default();
     let mut parties = build_parties(&people, &reference);
-    for party in &mut parties {
-        if let Some(facts) = store
-            .get_json::<PartyFacts>(&format!("canonical/party-facts/{}.json", party.slug))
-            .await?
-        {
-            party.facts = Some(facts);
-        }
+    let keys: Vec<String> = parties
+        .iter()
+        .map(|p| format!("canonical/party-facts/{}.json", p.slug))
+        .collect();
+    let facts = store.get_json_many::<PartyFacts>(&keys).await?;
+    for (party, facts) in parties.iter_mut().zip(facts) {
+        party.facts = facts;
         if let Some(entry) = reference.get(&party.slug) {
             party.funding = party_funding(&entry.aec, &disclosures);
         }
@@ -395,24 +399,24 @@ async fn attach_electorate_records(
         .await?
         .map(|h| h.electorates)
         .unwrap_or_default();
-    for electorate in electorates.iter_mut() {
-        if let Some(profile) = store
-            .get_json::<ElectorateProfile>(&format!(
-                "canonical/electorate-profiles/{}.json",
-                electorate.slug
-            ))
-            .await?
-        {
+    let keys = |prefix: &str| -> Vec<String> {
+        electorates
+            .iter()
+            .map(|e| format!("{prefix}{}.json", e.slug))
+            .collect()
+    };
+    let profiles = store
+        .get_json_many::<ElectorateProfile>(&keys("canonical/electorate-profiles/"))
+        .await?;
+    let boundaries = store
+        .get_json_many::<Boundary>(&keys(crate::sources::boundaries::PREFIX))
+        .await?;
+    for ((electorate, profile), boundary) in electorates.iter_mut().zip(profiles).zip(boundaries) {
+        if let Some(profile) = profile {
             electorate.profile = Some(profile.profile);
             electorate.enrolment = profile.enrolment;
         }
-        electorate.boundary = store
-            .get_json::<Boundary>(&format!(
-                "{}{}.json",
-                crate::sources::boundaries::PREFIX,
-                electorate.slug
-            ))
-            .await?;
+        electorate.boundary = boundary;
         let history: Vec<SeatResult> = newest_first(
             elections
                 .iter()
@@ -440,14 +444,18 @@ async fn load_state_parliaments(
     store: &Store,
     reference: &IndexMap<String, PartyReferenceEntry>,
 ) -> Result<Vec<StateParliament>> {
-    let rolls = load_all::<StateRoll>(store, crate::sources::states::PREFIX).await?;
-    let mut state_photos: HashMap<StateCode, Vec<StatePhoto>> = HashMap::new();
-    for roll in &rolls {
-        if let Some(photos) = store.get_json(&photos_key(roll.state)).await? {
-            state_photos.insert(roll.state, photos);
-        }
-    }
-    let bill_rolls = crate::sources::states::bills::load_all(store).await?;
+    let rolls = store
+        .load_all::<StateRoll>(crate::sources::states::PREFIX)
+        .await?;
+    let keys: Vec<String> = rolls.iter().map(|r| photos_key(r.state)).collect();
+    let state_photos: HashMap<StateCode, Vec<StatePhoto>> = rolls
+        .iter()
+        .zip(store.get_json_many(&keys).await?)
+        .filter_map(|(roll, photos)| Some((roll.state, photos?)))
+        .collect();
+    let bill_rolls = store
+        .load_all::<BillRoll>(crate::sources::states::bills::PREFIX)
+        .await?;
     Ok(state_parliaments(
         &rolls,
         &state_photos,
@@ -979,7 +987,9 @@ fn tidy_event(event: &str) -> String {
 /// then on surname and electorate for a member, or surname and state for a
 /// senator, and only where one member fits.
 async fn attach_expenses(store: &Store, people: &mut [Person]) -> Result<()> {
-    let mut quarters = load_all::<IpeaQuarter>(store, crate::sources::ipea::PREFIX).await?;
+    let mut quarters = store
+        .load_all::<IpeaQuarter>(crate::sources::ipea::PREFIX)
+        .await?;
     quarters.sort_by(|a, b| b.period.cmp(&a.period));
     for quarter in &quarters {
         for record in &quarter.parliamentarians {
@@ -1210,21 +1220,6 @@ fn build_parties(
     groups.into_values().collect()
 }
 
-async fn load_all<T: serde::de::DeserializeOwned>(store: &Store, prefix: &str) -> Result<Vec<T>> {
-    let keys: Vec<String> = store
-        .list(prefix)
-        .await?
-        .into_iter()
-        .filter(|key| key.ends_with(".json"))
-        .collect();
-    Ok(store
-        .get_json_many::<T>(&keys)
-        .await?
-        .into_iter()
-        .flatten()
-        .collect())
-}
-
 async fn write_bundle<T: Serialize>(store: &Store, file: &str, records: &[T]) -> Result<()> {
     let mut jsonl = String::new();
     for record in records {
@@ -1249,12 +1244,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/derive-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        crate::store::scratch_dir("derive-tests", name)
     }
 
     async fn put(store: &Store, key: &str, json: &str) {

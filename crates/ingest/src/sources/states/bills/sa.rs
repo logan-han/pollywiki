@@ -845,18 +845,13 @@ fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::LocalStore;
     use crate::test_http::{Request, Response, TestServer};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     fn scratch(name: &str) -> Store {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/state-bills-tests")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::Local(LocalStore::new(dir))
+        Store::scratch("state-bills-tests", name)
     }
 
     /// The path without its query.
