@@ -2,7 +2,6 @@ use crate::data::{format_date, iso_day, state_name, SiteData};
 use crate::html::{esc, esc_attr};
 use crate::strip::js_without_comment_lines;
 use pollywiki_schema::StateCode;
-use std::sync::LazyLock;
 
 pub const DEFAULT_DESCRIPTION: &str = "The record of Australia's nine parliaments, unedited: members, bills, votes and election results, federal, state and territory, generated from official sources.";
 
@@ -16,19 +15,27 @@ pub const INDEXED_ROBOTS: &str = "index, follow, max-image-preview:large";
 
 const GTAG_SCRIPT: &str = "\n      window.dataLayer = window.dataLayer || []\n      function gtag() {\n        dataLayer.push(arguments)\n      }\n      gtag('js', new Date())\n      gtag('config', 'G-ZHJ3V1JWPX')\n    ";
 
-// Header behaviour (the quick search and the phone nav row), inlined at the
-// end of every page. Inlined scripts ship without their comment lines.
-static QUICK_SEARCH_JS: LazyLock<String> =
-    LazyLock::new(|| js_without_comment_lines(include_str!("../assets/js/quick-search.js")));
+/// What every page runs: the header's quick search and phone nav row, the
+/// days its slots wait for, and the tab stop a sideways-scrolling table has
+/// while it overflows. One file the browser keeps, as the stylesheet is: in
+/// the pages themselves it was half of a bill page's weight. Each script has
+/// a block of its own, so none can trip on another's names.
+pub fn site_js() -> String {
+    [
+        include_str!("../assets/js/quick-search.js"),
+        include_str!("../assets/js/freshness.js"),
+        include_str!("../assets/js/table-scroll.js"),
+    ]
+    .map(|js| format!("{{\n{}}}\n", js_without_comment_lines(js)))
+    .concat()
+}
 
-// Gives a sideways-scrolling table wrapper its tab stop while, and only while,
-// its table overflows. Inlined after the header script on pages with a table.
-static TABLE_SCROLL_JS: LazyLock<String> =
-    LazyLock::new(|| js_without_comment_lines(include_str!("../assets/js/table-scroll.js")));
-
-// Fills in the days a page is served without. Inlined at the end of every page.
-static FRESHNESS_JS: LazyLock<String> =
-    LazyLock::new(|| js_without_comment_lines(include_str!("../assets/js/freshness.js")));
+/// The files every page loads, by the content-hashed names they are written
+/// under.
+pub struct Assets {
+    pub css: String,
+    pub js: String,
+}
 
 /// The three latin subsets every page renders text with, the strip above the
 /// header's mono among them; the rest load on demand.
@@ -313,7 +320,7 @@ impl Page {
     }
 }
 
-pub fn render(data: &SiteData, css_href: &str, page: &Page) -> String {
+pub fn render(data: &SiteData, assets: &Assets, page: &Page) -> String {
     let description = page.description.as_deref().unwrap_or(DEFAULT_DESCRIPTION);
     let title_tag = if page.title == "pollywiki" {
         page.title.clone()
@@ -365,9 +372,11 @@ pub fn render(data: &SiteData, css_href: &str, page: &Page) -> String {
     out.push_str("\"><meta property=\"og:image:alt\" content=\"");
     out.push_str(&esc_attr(&image_alt));
     out.push_str("\"><meta property=\"og:image:width\" content=\"1200\"><meta property=\"og:image:height\" content=\"630\"><meta property=\"og:site_name\" content=\"pollywiki\"><meta property=\"og:locale\" content=\"en_AU\"><meta name=\"twitter:card\" content=\"summary_large_image\"><meta name=\"generator\" content=\"pollywiki\">");
-    out.push_str("<link rel=\"stylesheet\" href=\"");
-    out.push_str(css_href);
-    out.push_str("\">");
+    // A module waits for the document, so this holds nothing up from here.
+    out.push_str(&format!(
+        "<link rel=\"stylesheet\" href=\"{}\"><script type=\"module\" src=\"{}\"></script>",
+        assets.css, assets.js
+    ));
     if let Some(jsonld) = &page.jsonld {
         out.push_str("<script type=\"application/ld+json\">");
         out.push_str(jsonld);
@@ -426,16 +435,6 @@ pub fn render(data: &SiteData, css_href: &str, page: &Page) -> String {
     if let Some(note) = &page.footer_note {
         out.push_str(note);
     }
-    out.push_str("<nav aria-label=\"About\"><a href=\"/about/\">About</a><a href=\"/about/data-sources/\">Data sources</a><a href=\"/about/methodology/\">Methodology</a><a href=\"/about/corrections/\">Corrections</a><a href=\"/divisions/feed.xml\">Divisions feed</a><a href=\"/bills/feed.xml\">Bills feed</a><a href=\"https://github.com/logan-han/pollywiki\">Source code</a><a href=\"https://han.life/coffee\" target=\"_blank\" rel=\"noopener\">\u{2615} Buy me a coffee</a></nav><p class=\"legal\">Voting data © <a href=\"https://theyvoteforyou.org.au\">They Vote For You</a> (ODbL). Election data © AEC (CC BY 4.0). Photos via Wikimedia Commons, credited per page.<span data-fresh=\"built\"></span></p><div class=\"freshness\" data-fresh=\"syncs\"></div></div></div></footer><script type=\"module\">");
-    out.push_str(&QUICK_SEARCH_JS);
-    out.push_str("</script><script type=\"module\">");
-    out.push_str(&FRESHNESS_JS);
-    out.push_str("</script>");
-    if page.body.contains("<div class=\"table-scroll\"") {
-        out.push_str("<script type=\"module\">");
-        out.push_str(&TABLE_SCROLL_JS);
-        out.push_str("</script>");
-    }
-    out.push_str("</body></html>");
+    out.push_str("<nav aria-label=\"About\"><a href=\"/about/\">About</a><a href=\"/about/data-sources/\">Data sources</a><a href=\"/about/methodology/\">Methodology</a><a href=\"/about/corrections/\">Corrections</a><a href=\"/divisions/feed.xml\">Divisions feed</a><a href=\"/bills/feed.xml\">Bills feed</a><a href=\"https://github.com/logan-han/pollywiki\">Source code</a><a href=\"https://han.life/coffee\" target=\"_blank\" rel=\"noopener\">\u{2615} Buy me a coffee</a></nav><p class=\"legal\">Voting data © <a href=\"https://theyvoteforyou.org.au\">They Vote For You</a> (ODbL). Election data © AEC (CC BY 4.0). Photos via Wikimedia Commons, credited per page.<span data-fresh=\"built\"></span></p><div class=\"freshness\" data-fresh=\"syncs\"></div></div></div></footer></body></html>");
     out
 }

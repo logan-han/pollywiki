@@ -19,7 +19,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 const SITE_URL: &str = "https://pollywiki.test";
-const CSS_HREF: &str = "/_assets/site.deadbeef.css";
 
 fn bundles() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -117,7 +116,11 @@ fn plain(html: &str) -> String {
 }
 
 fn render(data: &SiteData, page: &Page) -> String {
-    layout::render(data, CSS_HREF, page)
+    let assets = layout::Assets {
+        css: "/_assets/site.deadbeef.css".to_string(),
+        js: "/_assets/site.deadbeef.js".to_string(),
+    };
+    layout::render(data, &assets, page)
 }
 
 /// The single JSON-LD block on a page, parsed.
@@ -2560,6 +2563,21 @@ fn a_full_build_emits_every_artefact() {
         );
     }
 
+    // The pages load the one script the build wrote, and carry none of it.
+    let home = std::fs::read_to_string(out.join("index.html")).expect("home page");
+    let src =
+        regex::Regex::new("<script type=\"module\" src=\"(/_assets/site\\.[0-9a-f]{8}\\.js)\">")
+            .expect("literal pattern");
+    let src = &src.captures(&home).expect("the shared script")[1];
+    let script = std::fs::read_to_string(out.join(&src[1..])).expect("script file");
+    for part in ["quick-search-input", "[data-fresh]", "ResizeObserver"] {
+        assert!(script.contains(part), "the shared script lacks {part}");
+        assert!(
+            !home.contains(part) || part == "quick-search-input",
+            "{part}"
+        );
+    }
+
     // The pages reference the stylesheet that was actually written.
     let name = css[0]
         .file_name()
@@ -2672,8 +2690,7 @@ fn the_sitemap_sorts_naturally_and_dates_what_it_can() {
 fn navigation_pages_ask_not_to_be_indexed() {
     let data = sample_data();
     let robots = |page: &Page| {
-        crate::layout::render(&data, "/site.css", page)
-            .contains("<meta name=\"robots\" content=\"noindex, follow\">")
+        render(&data, page).contains("<meta name=\"robots\" content=\"noindex, follow\">")
     };
     assert!(robots(&pages::search_page()), "search page needs noindex");
     assert!(robots(&pages::not_found()), "404 needs noindex");
@@ -3545,14 +3562,6 @@ fn table_wrappers_are_named_regions_unique_on_their_page() {
             labels.push(label);
         }
         wrapped += labels.len();
-        // The script that gives an overflowing wrapper its tab stop ships
-        // only where there is a wrapper to give one to.
-        assert_eq!(
-            html.contains("new ResizeObserver"),
-            !labels.is_empty(),
-            "{}",
-            page.path
-        );
     }
     assert!(wrapped > 20, "the sample pages hold tables");
 }

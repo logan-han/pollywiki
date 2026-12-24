@@ -90,7 +90,7 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
     }
     std::fs::create_dir_all(out_dir)?;
 
-    let css_href = write_assets(out_dir)?;
+    let assets = write_assets(out_dir)?;
     copy_public(&data, out_dir)?;
     std::fs::write(
         out_dir.join("freshness.json"),
@@ -175,10 +175,7 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
     page_list.par_iter().try_for_each(|page| {
         let dir = out_dir.join(page.path.trim_start_matches('/'));
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(
-            dir.join("index.html"),
-            layout::render(&data, &css_href, page),
-        )
+        std::fs::write(dir.join("index.html"), layout::render(&data, &assets, page))
     })?;
     // A page told not to index itself has no business in the sitemap.
     let sitemap_urls: Vec<(String, Option<String>)> = page_list
@@ -191,7 +188,7 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
     let not_found = pages::not_found();
     std::fs::write(
         out_dir.join("404.html"),
-        layout::render(&data, &css_href, &not_found),
+        layout::render(&data, &assets, &not_found),
     )?;
 
     write_sitemap(out_dir, site_url, &sitemap_urls)?;
@@ -207,7 +204,7 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_assets(out_dir: &Path) -> Result<String> {
+fn write_assets(out_dir: &Path) -> Result<layout::Assets> {
     let fonts_css = ASSETS
         .get_file("fonts.css")
         .context("fonts.css missing from embedded assets")?
@@ -221,18 +218,26 @@ fn write_assets(out_dir: &Path) -> Result<String> {
     // The commented sources stay in assets/; the file every page waits on
     // ships without them.
     let css = strip::css_without_comments(&format!("{fonts_css}\n{global_css}"));
-    let css_name = format!("site.{:08x}.css", fnv1a(css.as_bytes()) & 0xffff_ffff);
 
     let assets_dir = out_dir.join("_assets");
     std::fs::create_dir_all(assets_dir.join("fonts"))?;
-    std::fs::write(assets_dir.join(&css_name), &css)?;
+    // Named by content, so a browser can keep each for good.
+    let write = |ext: &str, body: &str| -> Result<String> {
+        let name = format!("site.{:08x}.{ext}", fnv1a(body.as_bytes()) & 0xffff_ffff);
+        std::fs::write(assets_dir.join(&name), body)?;
+        Ok(format!("/_assets/{name}"))
+    };
+    let assets = layout::Assets {
+        css: write("css", &css)?,
+        js: write("js", &layout::site_js())?,
+    };
     if let Some(fonts) = ASSETS.get_dir("fonts") {
         for file in fonts.files() {
             let name = file.path().file_name().unwrap();
             std::fs::write(assets_dir.join("fonts").join(name), file.contents())?;
         }
     }
-    Ok(format!("/_assets/{css_name}"))
+    Ok(assets)
 }
 
 fn copy_public(data: &SiteData, out_dir: &Path) -> Result<()> {
