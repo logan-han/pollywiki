@@ -86,7 +86,14 @@ pub fn states_index(data: &SiteData) -> Page {
     let mut body = String::new();
     body.push_str("<div class=\"masthead\"><h1>States and territories</h1><p class=\"lede\">The eight state and territory parliaments as they stand: who sits in each chamber, for which party, and who leads the government, from the member lists each parliament publishes.</p></div>");
     body.push_str(&parliament_ledger(data, "The eight parliaments", false));
-    for code in pollywiki_schema::STATES {
+    // Those that could be read come first; the rest follow with the reason.
+    let mut codes = pollywiki_schema::STATES;
+    codes.sort_by_key(|code| {
+        StateCode::parse(code)
+            .and_then(|s| data.state_parliament(s))
+            .is_none_or(|p| p.chambers.is_empty())
+    });
+    for code in codes {
         let Some(state) = StateCode::parse(code) else {
             continue;
         };

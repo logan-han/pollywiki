@@ -20,7 +20,7 @@
   --hair-row: #d6d0c2;
   /* Section rules and column heads: full ink in the light scheme. */
   --hair-strong: #161513;
-  /* Stripes for what is not there: an unread member list, an empty seat. */
+  /* Stripes for a seat with nobody in it. */
   --hatch: #cfc8b8;
   --house: #47664f;
   --house-tint: #e3e8de;
@@ -1554,7 +1554,7 @@ td.date {
 }
 
 /* Eight parliaments, without the federal one, fill two rows of four. */
-.parliaments ul:has(> li:nth-child(8):last-child) {
+.parliaments ul:has(> li:nth-child(8):last-child:not(.closed)) {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
@@ -1636,24 +1636,66 @@ td.date {
   color: var(--muted);
 }
 
-/* A parliament whose list is not read says so under a hatched stand-in for
-   its bar. */
-.parliaments .unread .house {
-  height: 12px;
-  background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 6px);
+/* The parliaments whose members cannot be read share one quiet cell, which
+   takes what is left of the last row, and each is given its reason. */
+.parliaments li.closed {
+  grid-column: span 3;
+  gap: 0.625rem;
+  min-height: 0;
 }
 
-.parliaments .why {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 0.875rem;
-  color: var(--faint);
+.parliaments li.closed:hover {
+  background: var(--paper);
+}
+
+.parliaments li.closed:nth-child(3n + 2) {
+  grid-column: span 2;
+}
+
+.parliaments li.closed:nth-child(3n) {
+  grid-column: span 1;
+}
+
+.closed h3 {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.closed dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem 0.875rem;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.closed dt {
+  font-weight: 600;
+}
+
+.closed dd {
+  margin: 0;
+}
+
+/* In a sentence here, so set as one. */
+.parliaments .closed a.open:not(:hover) {
+  font: inherit;
+  text-decoration: underline;
 }
 
 @media (max-width: 64rem) {
   .parliaments ul,
-  .parliaments ul:has(> li:nth-child(8):last-child) {
+  .parliaments ul:has(> li:nth-child(8):last-child:not(.closed)) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .parliaments li.closed:nth-child(even) {
+    grid-column: auto;
   }
 
   /* An odd one out takes the whole last row. */
@@ -1673,9 +1715,8 @@ td.date {
 }
 
 @media (max-width: 40rem) {
-
   .parliaments ul,
-  .parliaments ul:has(> li:nth-child(8):last-child) {
+  .parliaments ul:has(> li:nth-child(8):last-child:not(.closed)) {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -3352,12 +3393,6 @@ img.avatar.large {
   .seat-bar .bar,
   .mini-bar {
     forced-color-adjust: none;
-  }
-
-  /* A tile's hover panel and a parliament's hatching are backgrounds; the
-     rules between tiles are outlines, which forced colours keeps. */
-  .parliaments .unread .house {
-    border: 1px dashed CanvasText;
   }
 
   .mini-bar .tick {

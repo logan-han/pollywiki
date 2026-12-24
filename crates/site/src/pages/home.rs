@@ -234,7 +234,8 @@ pub(super) fn parliament_ledger(data: &SiteData, heading: &str, with_federal: bo
         leader: Option<String>,
         house: Option<String>,
         seats: Option<String>,
-        unread: Option<&'static str>,
+        /// Why its members cannot be shown, when they cannot.
+        unread: Option<String>,
         bills: Option<(usize, String)>,
     }
     let mut rows: Vec<Row> = Vec::new();
@@ -316,11 +317,11 @@ pub(super) fn parliament_ledger(data: &SiteData, heading: &str, with_federal: bo
                     });
             }
             None => {
-                row.unread = Some(if record.is_some_and(|p| p.unavailable.is_some()) {
-                    "Member list not readable yet"
-                } else {
-                    "Member list not read yet"
-                });
+                row.unread = Some(
+                    record
+                        .and_then(|p| p.unavailable.clone())
+                        .unwrap_or_else(|| "Its member list has not been read yet.".to_string()),
+                );
             }
         }
         if let Some(parliament) = record.filter(|p| !p.bills.is_empty()) {
@@ -342,50 +343,49 @@ pub(super) fn parliament_ledger(data: &SiteData, heading: &str, with_federal: bo
         "<div class=\"parliaments\"><div class=\"section-head\"><h2>{}</h2><p class=\"key\">Seats by party in the house government is formed in \u{b7} tick marks a majority</p></div><ul role=\"list\">",
         esc(heading)
     );
-    for row in &rows {
-        let label = if row.short == "Federal" {
-            row.short.to_string()
-        } else {
+    let label = |row: &Row| match row.short {
+        "Federal" => row.short.to_string(),
+        short => format!(
+            "{short}<span class=\"visually-hidden\"> ({})</span>",
+            row.name
+        ),
+    };
+    let open_bills = |row: &Row| {
+        row.bills.as_ref().map(|(open, href)| {
             format!(
-                "{}<span class=\"visually-hidden\"> ({})</span>",
-                row.short, row.name
+                "<a class=\"open\" href=\"{href}\">{open} {} before it</a>",
+                if *open == 1 { "bill" } else { "bills" }
             )
-        };
+        })
+    };
+    let (unread, read): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| r.unread.is_some());
+    for row in read {
         // The name's link covers the tile; the bills count is a link of its
         // own over it, to the parliament's bills.
         out.push_str(&format!(
-            "<li{}><span class=\"head\"><a class=\"name\" href=\"{}\">{label}</a> ",
-            if row.unread.is_some() {
-                " class=\"unread\""
-            } else {
-                ""
-            },
+            "<li><span class=\"head\"><a class=\"name\" href=\"{}\">{}</a> {}</span> <span class=\"leader\">{}</span> <span class=\"house\">{}</span> <span class=\"seats\">{}</span></li>",
             row.href,
-        ));
-        match &row.bills {
-            Some((open, href)) => out.push_str(&format!(
-                "<a class=\"open\" href=\"{href}\">{open} {} before it</a>",
-                if *open == 1 { "bill" } else { "bills" }
-            )),
-            None => out.push_str("<span class=\"open none\">Not read</span>"),
-        }
-        out.push_str(&format!(
-            "</span> <span class=\"leader\">{}</span> ",
+            label(row),
+            open_bills(row).unwrap_or_default(),
             esc(row.leader.as_deref().unwrap_or(row.name)),
+            row.house.as_deref().unwrap_or(""),
+            esc(row.seats.as_deref().unwrap_or("")),
         ));
-        match (&row.house, row.unread) {
-            (Some(bar), _) => out.push_str(&format!(
-                "<span class=\"house\">{bar}</span> <span class=\"seats\">{}</span>",
-                esc(row.seats.as_deref().unwrap_or(""))
-            )),
-            // A parliament whose list is not read says so under a hatched
-            // stand-in for its bar.
-            (None, unread) => out.push_str(&format!(
-                "<span class=\"house\"></span> <span class=\"why\">{}</span>",
-                unread.unwrap_or("")
-            )),
+    }
+    // A parliament whose members cannot be read earns no tile. One small cell
+    // at the end names them all and says why of each.
+    if !unread.is_empty() {
+        out.push_str("<li class=\"closed\"><h3>Not shown, and why</h3><dl>");
+        for row in unread {
+            out.push_str(&format!(
+                "<dt><a href=\"{}\">{}</a></dt><dd>{} {}</dd>",
+                row.href,
+                label(row),
+                esc(row.unread.as_deref().unwrap_or("")),
+                open_bills(row).unwrap_or_default(),
+            ));
         }
-        out.push_str("</li>");
+        out.push_str("</dl></li>");
     }
     out.push_str("</ul></div>");
     out

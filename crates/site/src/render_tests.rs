@@ -473,17 +473,8 @@ fn home_lists_all_nine_parliaments_as_peers() {
         .collect();
     assert_eq!(
         rows,
-        [
-            "/federal/",
-            "/states/nsw/",
-            "/states/vic/",
-            "/states/qld/",
-            "/states/wa/",
-            "/states/sa/",
-            "/states/tas/",
-            "/states/act/",
-            "/states/nt/"
-        ]
+        ["/federal/", "/states/nsw/", "/states/act/"],
+        "only a parliament whose members can be read has a tile"
     );
     // A row names its leader and shows the house government is formed in,
     // its leading party's share and the bills still before it.
@@ -491,22 +482,30 @@ fn home_lists_all_nine_parliaments_as_peers() {
     assert!(ledger.contains("<span class=\"leader\">Premier Riley Okafor</span>"));
     assert!(ledger.contains("aria-label=\"Legislative Assembly, 6 seats, majority 4: EXP 2,"));
     assert!(ledger.contains("<span class=\"seats\">EXP 2 of 6</span>"));
-    // A parliament that turns scripts away says so where its bar would be;
-    // one not synced yet, too.
-    let row = |href: &str| -> String {
-        let start = ledger
-            .find(&format!("<a class=\"name\" href=\"{href}\""))
-            .expect("row");
-        let open = ledger[..start].rfind("<li").expect("row opens");
-        ledger[open..start + ledger[start..].find("</li>").expect("row ends")].to_string()
+    // The rest share the last cell, each with its reason: one that turns
+    // scripts away, and one not synced yet.
+    let (_, closed) = ledger
+        .split_once("<li class=\"closed\"><h3>Not shown, and why</h3>")
+        .expect("the closed cell");
+    let reason = |href: &str| -> &str {
+        let (_, rest) = closed
+            .split_once(&format!("<dt><a href=\"{href}\">"))
+            .expect("named");
+        rest.split_once("<dd>")
+            .unwrap()
+            .1
+            .split_once("</dd>")
+            .unwrap()
+            .0
     };
-    let wa = row("/states/wa/");
-    assert!(wa.starts_with("<li class=\"unread\">"));
-    assert!(wa.contains(
-        "<span class=\"house\"></span> <span class=\"why\">Member list not readable yet</span>"
-    ));
-    assert!(row("/states/vic/").contains("Member list not read yet"));
-    assert!(row("/states/vic/").contains("<span class=\"open none\">Not read</span>"));
+    assert!(reason("/states/wa/")
+        .starts_with("The Parliament of Western Australia turns away automated readers"));
+    assert!(
+        reason("/states/wa/").contains("href=\"/states/wa/bills/\""),
+        "what can be read of it still links"
+    );
+    assert!(reason("/states/vic/").starts_with("Its member list has not been read yet."));
+    assert!(!ledger.contains("Not read"));
     // The grid has a heading of its own, with the key to its bars beside it.
     assert!(html.contains("<div class=\"parliaments\"><div class=\"section-head\"><h2>The nine parliaments</h2><p class=\"key\">Seats by party in the house government is formed in \u{b7} tick marks a majority</p></div>"));
     // The states index has the same grid, without the federal tile.
@@ -3980,21 +3979,21 @@ fn the_states_index_lists_every_parliament_and_says_which_have_no_list_yet() {
         .collect();
     // Every parliament's name links to its page, read or not.
     assert!(headings[0].starts_with("<a href=\"/states/nsw/\">"));
-    assert!(headings[3].starts_with("<a href=\"/states/wa/\">"));
+    assert!(headings[4].starts_with("<a href=\"/states/wa/\">"));
     let headings: Vec<String> = headings.iter().map(|h| plain(h)).collect();
     assert_eq!(
         headings,
         [
             "New South Wales",
+            "Australian Capital Territory",
             "Victoria",
             "Queensland",
             "Western Australia",
             "South Australia",
             "Tasmania",
-            "Australian Capital Territory",
             "Northern Territory"
         ],
-        "every state and territory, in the usual order"
+        "those with a member list first, and both parts in the usual order"
     );
     assert!(html.contains("<a href=\"/states/nsw/members/\">All 8 members \u{2192}</a>"));
     assert!(html.contains("Premier: <a href=\"/states/nsw/riley-okafor/\">Riley Okafor</a>"));
