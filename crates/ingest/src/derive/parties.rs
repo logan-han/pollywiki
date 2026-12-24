@@ -127,16 +127,14 @@ pub(super) async fn settle_parties(
 /// The group a party's members sit in federally, where the Coalition's
 /// parties sit as one.
 fn federal_group(label: &str, reference: &IndexMap<String, PartyReferenceEntry>) -> String {
-    const COALITION: [&str; 6] = [
-        "Liberal Party",
-        "National Party",
-        "Nationals",
-        "The Nationals",
-        "Liberal National Party",
-        "Country Liberal Party",
-    ];
-    match COALITION.contains(&label.trim()) {
-        true => "liberal-national-coalition".to_string(),
-        false => party_slug_for(label, reference),
+    let slug = party_slug_for(label, reference);
+    match slug.as_str() {
+        "liberal-party-of-australia"
+        | "national-party-of-australia"
+        | "liberal-national-party-of-queensland"
+        | "liberal-national-party"
+        | "national-party"
+        | "country-liberal-party" => "liberal-national-coalition".to_string(),
+        _ => slug,
     }
 }

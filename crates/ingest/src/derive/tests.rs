@@ -1136,6 +1136,13 @@ async fn a_member_who_left_their_party_sits_where_they_sit_now() {
     let cases = [
         (COALITION, "Independent", "independent"),
         (COALITION, "National Party", "liberal-national-coalition"),
+        (COALITION, "Liberal Party", "liberal-national-coalition"),
+        (COALITION, "LNP", "liberal-national-coalition"),
+        (
+            COALITION,
+            "Country Liberal Party",
+            "liberal-national-coalition",
+        ),
         (
             COALITION,
             "Pauline Hanson's One Nation Party",
@@ -1167,7 +1174,10 @@ async fn a_member_who_left_their_party_sits_where_they_sit_now() {
     for (person, (_, party, group)) in people.iter().zip(&cases) {
         assert_eq!(person.group_slug, *group, "listed under {party}");
     }
-    assert_eq!(people[2].group, "Pauline Hanson's One Nation");
+    let one_nation = people
+        .iter()
+        .find(|p| p.group_slug == "pauline-hansons-one-nation");
+    assert_eq!(one_nation.unwrap().group, "Pauline Hanson's One Nation");
 
     // A list that changed shape leaves the parties as they were.
     put(&store, PEOPLE_KEY, "{\"unexpected\":true}").await;
