@@ -5,12 +5,12 @@
 //! offices is listed once per office.
 
 use super::{split_offices, RollChamber, RollMember};
+use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::http::fetch_bytes;
 use crate::store::Store;
 use anyhow::{anyhow, bail, Result};
 use regex::Regex;
-use std::io::Read;
 use std::sync::LazyLock;
 
 const FILE: &str = "/Members/mailingLists/MEMMERGE.docx";
@@ -83,29 +83,13 @@ fn docx_rows(archive: &[u8]) -> Result<Vec<Vec<String>>> {
     static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<w:tr[ >].*?</w:tr>").unwrap());
     static CELL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)<w:tc[ >].*?</w:tc>").unwrap());
-    // Text runs, and the breaks, tabs and paragraph ends that separate words.
-    static PIECE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:br\s*/>|<w:tab\s*/>|</w:p>").unwrap()
-    });
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))
-        .map_err(|e| anyhow!("the members file is not a Word document ({e})"))?;
-    let mut xml = String::new();
-    zip.by_name("word/document.xml")
-        .map_err(|_| anyhow!("the members file has no document body"))?
-        .read_to_string(&mut xml)?;
+    let xml = Docx::open(archive, "the members file")?.body()?;
     Ok(ROW
         .find_iter(&xml)
         .map(|row| {
             CELL.find_iter(row.as_str())
                 .map(|cell| {
-                    let mut text = String::new();
-                    for piece in PIECE.captures_iter(cell.as_str()) {
-                        match piece.get(1) {
-                            Some(run) => text.push_str(run.as_str()),
-                            None => text.push(' '),
-                        }
-                    }
-                    let text = text
+                    let text = docx::runs(cell.as_str())
                         .replace("&amp;", "&")
                         .replace("&lt;", "<")
                         .replace("&gt;", ">")
@@ -123,7 +107,6 @@ mod tests {
     use super::*;
     use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::io::Write;
 
     fn docx(rows: &[[&str; 8]]) -> Vec<u8> {
         let cell = |text: &str| {
@@ -144,16 +127,7 @@ mod tests {
             })
             .collect();
         let xml = format!("<w:document><w:body><w:tbl>{body}</w:tbl></w:body></w:document>");
-        let mut out = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut out);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("word/document.xml", options).expect("start");
-            zip.write_all(xml.as_bytes()).expect("write");
-            zip.finish().expect("finish");
-        }
-        out.into_inner()
+        docx::file(&[("word/document.xml", &xml)])
     }
 
     #[tokio::test]

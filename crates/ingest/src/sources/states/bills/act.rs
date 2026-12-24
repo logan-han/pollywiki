@@ -15,6 +15,7 @@
 //! pages are CC BY-NC-ND and the register's CC BY.
 
 use super::{source_name, BillRoll, RollBill};
+use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::http::{fetch_bytes, fetch_text};
 use crate::store::Store;
@@ -24,7 +25,6 @@ use pollywiki_schema::{StateCode, TimelineStep};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
 use std::sync::LazyLock;
 
 const LIST_PAGE: &str = "/parliamentary-business/in-the-chamber/bills/bills_list";
@@ -338,11 +338,9 @@ fn docx_tables(archive: &[u8]) -> Result<Vec<Rows>> {
             .map(|n| n.min(64))
     };
 
-    let mut zip = zip::ZipArchive::new(Cursor::new(archive))
-        .map_err(|e| anyhow!("the Bills List is not a Word document ({e})"))?;
-    let xml = docx_part(&mut zip, "word/document.xml")?
-        .ok_or_else(|| anyhow!("the Bills List has no document body"))?;
-    let footnotes = docx_part(&mut zip, "word/footnotes.xml")?.unwrap_or_default();
+    let mut docx = Docx::open(archive, "the Bills List")?;
+    let xml = docx.body()?;
+    let footnotes = docx.part("word/footnotes.xml")?.unwrap_or_default();
     let notes: HashMap<&str, String> = NOTE
         .captures_iter(&footnotes)
         .filter_map(|note| Some((note.get(1)?.as_str(), run_text(&note[2]))))
@@ -374,31 +372,9 @@ fn docx_tables(archive: &[u8]) -> Result<Vec<Rows>> {
         .collect())
 }
 
-/// One part of a Word file, if it has it.
-fn docx_part(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<String>> {
-    let Ok(mut part) = zip.by_name(name) else {
-        return Ok(None);
-    };
-    let mut xml = String::new();
-    part.read_to_string(&mut xml)
-        .with_context(|| format!("reading {name} in the Bills List"))?;
-    Ok(Some(xml))
-}
-
-/// The text of some Word XML: its runs, with breaks, tabs and paragraph ends
-/// read as spaces.
+/// The text of some Word XML.
 fn run_text(xml: &str) -> String {
-    static PIECE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:br\s*/>|<w:tab\s*/>|</w:p>").unwrap()
-    });
-    let mut text = String::new();
-    for piece in PIECE.captures_iter(xml) {
-        match piece.get(1) {
-            Some(run) => text.push_str(run.as_str()),
-            None => text.push(' '),
-        }
-    }
-    tidy(&decode(&text))
+    tidy(&decode(&docx::runs(xml)))
 }
 
 /// The current edition's Word file, linked from the Bills List page. The
@@ -1025,7 +1001,6 @@ mod tests {
     use super::*;
     use crate::store::LocalStore;
     use crate::test_http::{Response, TestServer};
-    use std::io::Write;
 
     fn step(date: &str, event: &str) -> TimelineStep {
         TimelineStep {
@@ -1074,27 +1049,16 @@ mod tests {
                 format!("<w:footnote w:id=\"{id}\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p></w:footnote>")
             })
             .collect();
-        let mut out = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut out);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            for (name, xml) in [
-                (
-                    "word/document.xml",
-                    format!("<w:document><w:body>{body}</w:body></w:document>"),
-                ),
-                (
-                    "word/footnotes.xml",
-                    format!("<w:footnotes><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p/></w:footnote>{notes}</w:footnotes>"),
-                ),
-            ] {
-                zip.start_file(name, options).expect("start");
-                zip.write_all(xml.as_bytes()).expect("write");
-            }
-            zip.finish().expect("finish");
-        }
-        out.into_inner()
+        docx::file(&[
+            (
+                "word/document.xml",
+                &format!("<w:document><w:body>{body}</w:body></w:document>"),
+            ),
+            (
+                "word/footnotes.xml",
+                &format!("<w:footnotes><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p/></w:footnote>{notes}</w:footnotes>"),
+            ),
+        ])
     }
 
     const DIVISION: &str = "This bill was divided by Assembly motion on 2 September 2025 (see Minutes of Proceedings) into Workplace Legislation Amendment Bill 2025 (No 2) and Workplace Legislation Amendment Bill 2025 (No 3).";

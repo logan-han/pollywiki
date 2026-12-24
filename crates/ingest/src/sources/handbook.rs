@@ -200,7 +200,7 @@ pub async fn sync_handbook(
         let key = format!("canonical/handbook/{slug}.json");
         let existing: Option<HandbookProfile> = store.get_json(&key).await?;
         if let Some(existing) = &existing {
-            if existing.phid == phid && age_days(&existing.stored_at) < REFRESH_DAYS {
+            if existing.phid == phid && crate::age_days(&existing.stored_at) < REFRESH_DAYS {
                 if existing.committees.is_none() {
                     // A profile from before committees were collected gains
                     // them now rather than after its refresh window.
@@ -456,7 +456,7 @@ async fn sync_electorates(store: &Store, endpoints: &Endpoints) -> Result<()> {
         .get_json::<HandbookElectorates>(ELECTORATES_KEY)
         .await?
     {
-        if age_days(&existing.stored_at) < REFRESH_DAYS {
+        if crate::age_days(&existing.stored_at) < REFRESH_DAYS {
             return Ok(());
         }
     }
@@ -522,13 +522,6 @@ fn clean_date(iso: Option<&str>) -> Option<String> {
         return None;
     }
     Some(iso.chars().take(10).collect())
-}
-
-fn age_days(iso: &str) -> f64 {
-    let Ok(then) = chrono::DateTime::parse_from_rfc3339(iso) else {
-        return f64::INFINITY;
-    };
-    (chrono::Utc::now().timestamp_millis() - then.timestamp_millis()) as f64 / 86_400_000.0
 }
 
 pub fn match_people<'a>(
@@ -663,8 +656,8 @@ mod tests {
 
     #[test]
     fn unparseable_timestamps_read_as_infinitely_old() {
-        assert!(age_days("not-a-date").is_infinite());
-        assert!(age_days("2020-01-01T00:00:00Z") > 1000.0);
+        assert!(crate::age_days("not-a-date").is_infinite());
+        assert!(crate::age_days("2020-01-01T00:00:00Z") > 1000.0);
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub async fn sync_aec_profiles(
         let key = format!("canonical/electorate-profiles/{}.json", electorate.slug);
         let existing: Option<ElectorateProfile> = store.get_json(&key).await?;
         if let Some(existing) = &existing {
-            if age_days(&existing.stored_at) < REFRESH_DAYS {
+            if crate::age_days(&existing.stored_at) < REFRESH_DAYS {
                 skipped += 1;
                 continue;
             }
@@ -256,13 +256,6 @@ fn clean(html: &str) -> String {
     });
     let text = text.replace("&amp;", "&");
     SPACES.replace_all(&text, " ").trim().to_string()
-}
-
-fn age_days(iso: &str) -> f64 {
-    let Ok(then) = chrono::DateTime::parse_from_rfc3339(iso) else {
-        return f64::INFINITY;
-    };
-    (chrono::Utc::now().timestamp_millis() - then.timestamp_millis()) as f64 / 86_400_000.0
 }
 
 #[cfg(test)]

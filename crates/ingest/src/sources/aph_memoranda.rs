@@ -6,15 +6,15 @@
 //! so the Word file is fetched as a browser too. Each memorandum is read once:
 //! a stored one is kept until ParlWork links a different file.
 
+use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::html::strip_html;
 use crate::http::{fetch_bytes, BROWSER_UA};
 use crate::sources::aph_bills::{whole_memorandum, ParlWorkDetail};
 use crate::store::Store;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::sync::LazyLock;
 
 /// Characters of a memorandum a note is written from: its general outline,
@@ -144,7 +144,7 @@ pub fn outline(docx: &[u8]) -> Result<String> {
         .unwrap()
     });
 
-    let paragraphs = paragraphs(&document_xml(docx)?);
+    let paragraphs = paragraphs(&Docx::open(docx, "the memorandum")?.body()?);
     let start = paragraphs
         .iter()
         .position(|p| !p.in_contents() && p.text.chars().count() <= 60 && START.is_match(&p.text))
@@ -187,18 +187,6 @@ pub fn outline(docx: &[u8]) -> Result<String> {
     Ok(kept.join("\n"))
 }
 
-/// The body of a Word file.
-fn document_xml(docx: &[u8]) -> Result<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx))
-        .map_err(|e| anyhow!("the memorandum is not a Word document ({e})"))?;
-    let mut xml = String::new();
-    zip.by_name("word/document.xml")
-        .map_err(|_| anyhow!("the memorandum has no document body"))?
-        .read_to_string(&mut xml)
-        .context("reading the memorandum")?;
-    Ok(xml)
-}
-
 /// The document's paragraphs outside its tables, in order, each with its
 /// style. Empty paragraphs are dropped.
 fn paragraphs(xml: &str) -> Vec<Paragraph> {
@@ -208,23 +196,12 @@ fn paragraphs(xml: &str) -> Vec<Paragraph> {
         LazyLock::new(|| Regex::new(r"(?s)<w:p[ >].*?</w:p>").unwrap());
     static STYLE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"<w:pStyle w:val="([^"]*)""#).unwrap());
-    // Text runs, and the breaks and tabs that separate words.
-    static PIECE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:br\s*/>|<w:tab\s*/>").unwrap()
-    });
     let body = TABLE.replace_all(xml, "");
     PARAGRAPH
         .find_iter(&body)
         .filter_map(|paragraph| {
             let paragraph = paragraph.as_str();
-            let mut text = String::new();
-            for piece in PIECE.captures_iter(paragraph) {
-                match piece.get(1) {
-                    Some(run) => text.push_str(run.as_str()),
-                    None => text.push(' '),
-                }
-            }
-            let text = strip_html(&text);
+            let text = strip_html(&docx::runs(paragraph));
             (!text.is_empty()).then(|| Paragraph {
                 style: STYLE
                     .captures(paragraph)
@@ -240,7 +217,6 @@ fn paragraphs(xml: &str) -> Vec<Paragraph> {
 mod tests {
     use super::*;
     use crate::test_http::{Response, TestServer};
-    use std::io::Write;
 
     /// A Word file of the given paragraphs, each a style and its text; a
     /// style of "table" puts the text in a table cell instead.
@@ -259,16 +235,7 @@ mod tests {
             })
             .collect();
         let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
-        let mut out = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut out);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("word/document.xml", options).expect("start");
-            zip.write_all(xml.as_bytes()).expect("write");
-            zip.finish().expect("finish");
-        }
-        out.into_inner()
+        docx::file(&[("word/document.xml", &xml)])
     }
 
     #[test]

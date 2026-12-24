@@ -1,4 +1,5 @@
 mod derive;
+mod docx;
 mod endpoints;
 mod html;
 mod http;
@@ -37,6 +38,15 @@ summarise needs GEMINI_API_KEY; 'all' runs it between sync and derive when set.
 /// new Date().toISOString(): UTC with millisecond precision.
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Days since a timestamp as `now_iso` writes them, and forever since one that
+/// does not parse, so a record with no readable date is always due.
+pub fn age_days(iso: &str) -> f64 {
+    let Ok(then) = chrono::DateTime::parse_from_rfc3339(iso) else {
+        return f64::INFINITY;
+    };
+    (chrono::Utc::now().timestamp_millis() - then.timestamp_millis()) as f64 / 86_400_000.0
 }
 
 /// Hand-curated reference data checked into the repository.
