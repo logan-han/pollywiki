@@ -48,6 +48,29 @@ jobs:
           fi
           cargo run --release -p pollywiki-site -- --out dist
 
+      # A sync goes by size and time, and every build writes every file anew,
+      # so on its own it would upload the whole site each time, and every
+      # upload is billed. The ETag S3 lists for a file is the MD5 of its
+      # content, so a built file that matches its published copy is dated
+      # back, which the syncs below read as nothing to upload. A file with any
+      # other kind of ETag matches nothing and is uploaded. A changed
+      # cache-control reaches a file only once its content changes too.
+      - name: Date back unchanged files
+        env:
+          SITE_BUCKET: ${{ vars.SITE_BUCKET }}
+        run: |
+          bucket="${SITE_BUCKET%%/*}"
+          prefix="${SITE_BUCKET#"$bucket"}/"
+          prefix="${prefix#/}"
+          aws s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" \
+            --query 'Contents[].[ETag, Key]' --output text > "$RUNNER_TEMP/listed"
+          tr -d '"' < "$RUNNER_TEMP/listed" | sed "s#\t$prefix#  ./#" | sort > "$RUNNER_TEMP/published"
+          cd dist
+          find . -type f -exec md5sum {} + | sort > "$RUNNER_TEMP/built"
+          comm -12 "$RUNNER_TEMP/published" "$RUNNER_TEMP/built" | cut -c35- > "$RUNNER_TEMP/unchanged"
+          xargs -r -d '\n' touch -d 2000-01-01 < "$RUNNER_TEMP/unchanged"
+          echo "$(wc -l < "$RUNNER_TEMP/unchanged") of $(wc -l < "$RUNNER_TEMP/built") files unchanged"
+
       # Pages get a short TTL so a deploy shows up quickly; the content-hashed
       # bundle is immutable; share cards sit in between. Excluded prefixes are
       # left alone by --delete, so each later sync prunes its own prefix.

@@ -108,6 +108,11 @@ GitHub Actions assume scoped IAM roles via OIDC (no stored keys):
   `CODECOV_TOKEN`; optional `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
   (and variable `LANGFUSE_BASE_URL` outside the EU cloud) for tracing
 
+A deploy uploads only the files whose content differs from the published
+copy. The days that move every night (when the site was built and each source
+last synced) are served in one file, `freshness.json`, that every page fills
+its own dates from, so a page changes only when its record does.
+
 A source the nightly run cannot read is tried once more at the end of its
 job, and fails the job if it still cannot be read. The exception is a source
 whose host is not answering (a 502, 503 or 504, or no connection, on every
