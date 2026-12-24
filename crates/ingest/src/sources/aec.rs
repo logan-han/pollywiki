@@ -500,6 +500,15 @@ async fn fetch_csv(
     endpoints: &Endpoints,
 ) -> Result<Vec<AecRow>> {
     let csv = fetch_text(url, &endpoints.opts(1500)).await?;
+    // A tally room that is closed sends every download to the AEC's home
+    // page, which must not be kept in the download's place.
+    if csv
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('<')
+    {
+        bail!("{file}: a web page was served in the download's place");
+    }
     store
         .put_raw(&format!("raw/aec/{event_id}/{file}.csv"), csv.as_bytes())
         .await?;
@@ -1176,6 +1185,18 @@ mod tests {
             .await
             .expect_err("an unknown state is fatal");
         assert!(err.to_string().contains("invalid state code"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn a_web_page_in_a_downloads_place_is_refused_and_not_kept() {
+        let server =
+            TestServer::start(|_| Response::html("\u{feff}<!DOCTYPE html><title>AEC</title>"));
+        let store = new_store("closed");
+        let err = sync_aec(&store, "31496", &Endpoints::at(&server.base))
+            .await
+            .expect_err("no results in it");
+        assert!(err.to_string().contains("a web page was served"), "{err}");
+        assert!(store.list("raw/aec/").await.unwrap().is_empty());
     }
 
     #[tokio::test]
