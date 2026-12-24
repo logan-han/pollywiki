@@ -129,16 +129,15 @@ pub(super) fn state_bill_activity(parliament: &StateParliament, limit: usize) ->
 /// Where a parliament's bills were read from, credited.
 pub(super) fn state_bills_attribution(parliament: &StateParliament) -> String {
     match &parliament.bills_source {
-        Some(source) => {
-            let read = format_date(&iso_day(&source.listed_at));
-            format!(
-                "<p class=\"attribution\">Source: {}, <a href=\"{}\">bills list</a>, read {}. Parliamentary material reproduced fairly and accurately with acknowledgement.{} Errors? <a href=\"/about/corrections/\">Request a correction.</a></p>",
-                esc(&source.name),
-                esc_attr(&source.url),
-                esc(&read),
-                state_bills_credit(parliament.state, &esc(&read)),
-            )
-        }
+        // The list is read every night, so its day is a slot (see
+        // `layout::freshness_file`).
+        Some(source) => format!(
+            "<p class=\"attribution\">Source: {}, <a href=\"{}\">bills list</a><span data-fresh=\"{}-read\"></span>. Parliamentary material reproduced fairly and accurately with acknowledgement.{} Errors? <a href=\"/about/corrections/\">Request a correction.</a></p>",
+            esc(&source.name),
+            esc_attr(&source.url),
+            parliament.state.as_str().to_lowercase(),
+            state_bills_credit(parliament.state),
+        ),
         None => String::new(),
     }
 }

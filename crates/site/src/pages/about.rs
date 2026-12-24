@@ -91,17 +91,16 @@ fn state_bills_licence(state: StateCode) -> &'static str {
 }
 
 /// What a bill's page owes its source beyond the usual acknowledgement, in
-/// the words the source's licence asks for. `read` is the day of download.
-pub(super) fn state_bills_credit(state: StateCode, read: &str) -> String {
+/// the words the source's licence asks for, Queensland's with the day of
+/// download in a slot.
+pub(super) fn state_bills_credit(state: StateCode) -> &'static str {
     match state {
-        StateCode::QLD => format!(
-            " Sourced from the Queensland Legislation website at {read}. For the latest information on Queensland Government legislation please go to <a href=\"https://www.legislation.qld.gov.au\">https://www.legislation.qld.gov.au</a>."
-        ),
-        StateCode::ACT => " Register material \u{a9} Australian Capital Territory, CC BY 4.0.".to_string(),
+        StateCode::QLD => " Sourced from the Queensland Legislation website<span data-fresh=\"qld-at\"></span>. For the latest information on Queensland Government legislation please go to <a href=\"https://www.legislation.qld.gov.au\">https://www.legislation.qld.gov.au</a>.",
+        StateCode::ACT => " Register material \u{a9} Australian Capital Territory, CC BY 4.0.",
         StateCode::NT => {
-            " This is not an official version of the legislation; the official version is the NT Legislation database's.".to_string()
+            " This is not an official version of the legislation; the official version is the NT Legislation database's."
         }
-        _ => String::new(),
+        _ => "",
     }
 }
 

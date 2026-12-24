@@ -204,13 +204,26 @@ pub fn freshness_file(data: &SiteData) -> String {
         .sources
         .get("legislation")
         .map(|s| format!(" at {}", esc(&format_date(&iso_day(&s.last_sync)))));
-    serde_json::json!({
+    let mut slots = serde_json::json!({
         "strip": freshness_short(data).unwrap_or_default(),
         "built": format!(" Built {}.", esc(&format_date(&iso_day(&data.meta.generated_at)))),
         "syncs": freshness(data),
         "register": register.unwrap_or_default(),
-    })
-    .to_string()
+    });
+    // The day each parliament's bills were read, which every one of its bill
+    // pages gives; Queensland's licence asks for it a second time.
+    for parliament in &data.states {
+        let Some(source) = &parliament.bills_source else {
+            continue;
+        };
+        let day = esc(&format_date(&iso_day(&source.listed_at)));
+        let code = parliament.state.as_str().to_lowercase();
+        slots[format!("{code}-read")] = format!(", read {day}").into();
+        if parliament.state == StateCode::QLD {
+            slots["qld-at"] = format!(" at {day}").into();
+        }
+    }
+    slots.to_string()
 }
 
 /// The sections of the parliament a page belongs to, at the top of the page:

@@ -548,7 +548,8 @@ fn a_state_s_bills_are_listed_and_each_has_a_page() {
     assert!(index.contains("<li data-status=\"other\" data-text=\"example inquiry bill 2026\">"));
     assert!(index.contains("<span class=\"chamber\">Council</span>"));
     assert!(index.contains("<span class=\"status open\">Before the Legislative Council</span>"));
-    assert!(index.contains("Source: Parliament of New South Wales, <a href=\"https://example.org/nsw/bills\">bills list</a>, read 14 Aug 2026."));
+    assert!(index.contains("Source: Parliament of New South Wales, <a href=\"https://example.org/nsw/bills\">bills list</a><span data-fresh=\"nsw-read\"></span>."));
+    assert_eq!(freshness(&data)["nsw-read"], ", read 14 Aug 2026");
 
     let page = |slug: &str| {
         let bill = nsw
@@ -3130,13 +3131,22 @@ fn the_freshness_line_labels_every_source_and_flags_stale_ones() {
 /// A deploy uploads the files that differ from the published ones, so a night
 /// that moved nothing but the sync dates must leave the pages as they were.
 #[test]
-fn a_night_that_only_moves_the_sync_dates_changes_no_page_but_the_sources_page() {
+fn a_night_that_only_moves_the_sync_dates_changes_only_the_pages_about_them() {
     let before = sample_data();
     let mut after = sample_data();
     after.meta.generated_at = "2026-08-15T00:00:00.000Z".to_string();
     for status in after.meta.sources.values_mut() {
         status.last_sync = "2026-08-15T01:00:00.000Z".to_string();
         status.ok = !status.ok;
+    }
+    for parliament in &mut after.states {
+        for listed in [&mut parliament.listed_at]
+            .into_iter()
+            .flatten()
+            .chain(parliament.bills_source.as_mut().map(|s| &mut s.listed_at))
+        {
+            *listed = "2026-08-15T02:00:00.000Z".to_string();
+        }
     }
 
     let changed: Vec<String> = all_pages(&before)
@@ -3145,7 +3155,11 @@ fn a_night_that_only_moves_the_sync_dates_changes_no_page_but_the_sources_page()
         .filter(|(was, is)| render(&before, was) != render(&after, is))
         .map(|(was, _)| was.path.clone())
         .collect();
-    assert_eq!(changed, ["/about/data-sources/"]);
+    // The sources page, and each parliament's own, which dates its members.
+    assert_eq!(
+        changed,
+        ["/about/data-sources/", "/states/nsw/", "/states/act/"]
+    );
     assert_ne!(freshness(&before), freshness(&after));
 }
 
@@ -3154,7 +3168,7 @@ fn a_night_that_only_moves_the_sync_dates_changes_no_page_but_the_sources_page()
 #[test]
 fn every_slot_for_a_day_is_filled_and_none_goes_unused() {
     let data = sample_data();
-    let slot = regex::Regex::new("data-fresh=\"([a-z]+)\"").expect("literal pattern");
+    let slot = regex::Regex::new("data-fresh=\"([a-z-]+)\"").expect("literal pattern");
     let mut slots: Vec<String> = all_pages(&data)
         .iter()
         .flat_map(|page| {
