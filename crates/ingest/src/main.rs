@@ -775,6 +775,24 @@ mod orchestration_tests {
             .expect("a run with only an outage to report has not failed");
     }
 
+    /// The sources whose failure fails the nightly run, but for the state
+    /// photos, which ask for nothing until a parliament's members are stored.
+    /// Each must tell its host's outage apart from a failure of its own.
+    #[tokio::test]
+    async fn no_source_of_the_nightly_run_takes_an_outage_for_its_own_failure() {
+        let server = TestServer::start(|_| Response::status(503, "down"));
+        for name in ["wikidata", "ipea", "aec-disclosures", "boundaries"] {
+            let store = new_store(&format!("nightly-outage-{name}"));
+            let endpoints = Endpoints::at(&server.base);
+            let failures = sync(&store, &[name.to_string()], "31496", false, &endpoints)
+                .await
+                .expect("sync");
+            assert_eq!(failures, 0, "{name} counts its host's outage");
+            let manifest = read_manifest(&store).await.expect("manifest");
+            assert!(!manifest.sources[name].ok, "{name} was not read");
+        }
+    }
+
     #[tokio::test]
     async fn an_outage_beside_a_failure_leaves_the_failure_counted() {
         // The members query is refused; the expenses host is down.

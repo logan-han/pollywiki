@@ -5,7 +5,7 @@
 //! clipped and simplified here so the site only draws it.
 
 use crate::endpoints::Endpoints;
-use crate::http::fetch_json;
+use crate::http::{fetch_json, is_unreachable};
 use crate::store::Store;
 use anyhow::{bail, Result};
 use pollywiki_schema::{slugify, Boundary, BoundaryNeighbour};
@@ -71,14 +71,18 @@ pub async fn sync_boundaries(store: &Store, endpoints: &Endpoints) -> Result<()>
 
 /// The newest ASGS year with a division layer, its name field carrying the
 /// year ("ced_name_2025"). A year the ABS has not yet published answers with
-/// an error or no such field, and the search moves back a year.
+/// an error or no such field, and the search moves back a year. A host that
+/// is not answering ends the search: it says nothing of what is published,
+/// and an older year must not pass for the newest.
 async fn find_set(endpoints: &Endpoints) -> Result<(String, String, String)> {
     let this_year = chrono::Datelike::year(&chrono::Utc::now());
     for year in (2021..=this_year + 1).rev() {
         let layer = format!("{}/ASGS{year}/CED/FeatureServer/0", endpoints.abs_geo);
-        let Ok(meta) = fetch_json::<Value>(&format!("{layer}?f=json"), &endpoints.opts(500)).await
-        else {
-            continue;
+        let url = format!("{layer}?f=json");
+        let meta = match fetch_json::<Value>(&url, &endpoints.opts(500)).await {
+            Ok(meta) => meta,
+            Err(err) if is_unreachable(&err) => return Err(err),
+            Err(_) => continue,
         };
         let field = meta["fields"].as_array().and_then(|fields| {
             fields
@@ -545,6 +549,29 @@ mod tests {
             err.to_string().contains("no ABS electoral division layer"),
             "got {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_outage_ends_the_search_and_draws_no_older_set() {
+        // The newest year's layer is down; every year before it is there.
+        let this_year = chrono::Datelike::year(&chrono::Utc::now());
+        let newest = format!("/ASGS{}/", this_year + 1);
+        let server = TestServer::start(move |req| {
+            if req.path.contains(&newest) {
+                return Response::status(503, "closed until January");
+            }
+            if req.path.contains("/query?") {
+                return Response::json(geojson());
+            }
+            Response::json(r#"{"fields":[{"name":"ced_name_2025"}]}"#)
+        });
+        let store = new_store("outage");
+        let err = sync_boundaries(&store, &Endpoints::at(&server.base))
+            .await
+            .expect_err("nothing was read");
+        assert!(is_unreachable(&err), "an outage is told as one: {err}");
+        assert_eq!(server.hits(), 4, "one layer, given every attempt");
+        assert!(store.list(PREFIX).await.unwrap().is_empty());
     }
 
     #[test]
