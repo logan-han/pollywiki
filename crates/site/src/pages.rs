@@ -2102,7 +2102,7 @@ fn bill_division_label<'d>(bill: &Bill, division: &'d Division) -> &'d str {
 
 /// A bill's supporting tables, each boxed beside the page's body: the Act it
 /// became, with the Register's own credit, and its progress.
-fn bill_side(data: &SiteData, bill: &Bill) -> String {
+fn bill_side(bill: &Bill) -> String {
     let mut side = String::new();
     if let Some(act) = &bill.act {
         side.push_str("<div class=\"side-box\"><h2 id=\"act\">Became law</h2>");
@@ -2133,15 +2133,7 @@ fn bill_side(data: &SiteData, bill: &Bill) -> String {
             side.push_str("<p class=\"note\">The status is the Register's own. An amending Act is spent once its amendments take effect; the changes live on in the Acts it amended.</p>");
         }
         // The Register's licence asks for this wording, dated by the sync.
-        let synced = data
-            .meta
-            .sources
-            .get("legislation")
-            .map(|s| format!(" at {}", format_date(&iso_day(&s.last_sync))))
-            .unwrap_or_default();
-        side.push_str(&format!(
-            "<p class=\"attribution\">Sourced from the Federal Register of Legislation{synced}. For the latest information on Australian Government law please go to <a href=\"https://www.legislation.gov.au\">https://www.legislation.gov.au</a>.</p></div>"
-        ));
+        side.push_str("<p class=\"attribution\">Sourced from the Federal Register of Legislation<span data-fresh=\"register\"></span>. For the latest information on Australian Government law please go to <a href=\"https://www.legislation.gov.au\">https://www.legislation.gov.au</a>.</p></div>");
     }
 
     if !bill.timeline.is_empty() {
@@ -2338,7 +2330,7 @@ pub fn bill_page(data: &SiteData, bill: &Bill) -> Page {
         body.push_str("</div>");
     }
     body.push_str("</div>");
-    body.push_str(&bill_side(data, bill));
+    body.push_str(&bill_side(bill));
     body.push_str("<div class=\"record-body\">");
 
     if bill.summary.is_some() {

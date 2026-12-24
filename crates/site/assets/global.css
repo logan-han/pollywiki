@@ -246,6 +246,13 @@ main p {
   margin: 0;
 }
 
+/* Its script fills this in, so its room is kept: on a screen where the strip
+   wraps, it has wrapped before the date arrives and nothing below it moves. */
+.top-strip .synced {
+  min-width: 20em;
+  text-align: right;
+}
+
 .top-strip a {
   text-decoration: none;
 }
@@ -3118,6 +3125,11 @@ img.avatar.large {
   font-family: var(--mono);
   font-size: 0.6875rem;
   color: var(--faint);
+}
+
+/* Empty until its script has run, and its rule would stand over nothing. */
+.freshness:empty {
+  display: none;
 }
 
 /* Filled for a sync that ran, hollow for one that failed, the convention the

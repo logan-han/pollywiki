@@ -32,6 +32,11 @@ fn sample_data() -> SiteData {
     SiteData::load(&bundles(), SITE_URL).expect("sample bundles load")
 }
 
+/// The days the build gives out for the pages' slots.
+fn freshness(data: &SiteData) -> serde_json::Value {
+    serde_json::from_str(&crate::layout::freshness_file(data)).expect("freshness json")
+}
+
 /// The bills the bills index lists: the sitting parliament's.
 fn current_bills(data: &SiteData) -> usize {
     data.bills
@@ -2539,6 +2544,7 @@ fn a_full_build_emits_every_artefact() {
     assert!(out.join("robots.txt").is_file());
     assert!(out.join("og-default.png").is_file());
     assert!(out.join("quick-search.json").is_file());
+    assert!(out.join("freshness.json").is_file());
     assert!(out.join("pagefind").is_dir(), "pagefind index missing");
 
     // Feeds, sitemaps and one card per division.
@@ -3054,11 +3060,8 @@ fn the_freshness_line_labels_every_source_and_flags_stale_ones() {
         !data.meta.sources.is_empty(),
         "sample meta should carry sources"
     );
-    let html = render(&data, &pages::home(&data));
-    let start = html
-        .find("<div class=\"freshness\">")
-        .expect("freshness line");
-    let line = &html[start..start + html[start..].find("</div>").expect("end")];
+    let fresh = freshness(&data);
+    let line = fresh["syncs"].as_str().expect("freshness line");
 
     // The day most sources synced is one count, linked to the details.
     assert!(line.contains(
@@ -3072,15 +3075,17 @@ fn the_freshness_line_labels_every_source_and_flags_stale_ones() {
     assert!(line.contains("class=\"stale\">AEC profiles · 1 Aug 2026 · sync failed</span>"));
     assert_eq!(line.matches("sync failed").count(), 1);
     // The build date closes the licence line; the strip above the header
-    // carries the freshness line's lead alone.
-    assert!(html.contains("credited per page. Built 14 Aug 2026.</p><div class=\"freshness\">"));
-    assert!(html.contains(
-        "<p class=\"synced\"><a href=\"/about/data-sources/\">10 sources</a> synced 14 Aug 2026</p>"
-    ));
-    assert!(
-        !html[..start].contains("sync failed"),
-        "the strip names no failure"
+    // carries the freshness line's lead alone, and names no failure.
+    assert_eq!(fresh["built"], " Built 14 Aug 2026.");
+    assert_eq!(
+        fresh["strip"],
+        "<a href=\"/about/data-sources/\">10 sources</a> synced 14 Aug 2026"
     );
+    let html = render(&data, &pages::home(&data));
+    assert!(html.contains("<p class=\"synced\" data-fresh=\"strip\"></p>"));
+    assert!(html.contains(
+        "credited per page.<span data-fresh=\"built\"></span></p><div class=\"freshness\" data-fresh=\"syncs\"></div>"
+    ));
 
     // The data-sources page names every source with its own sync time.
     let sources_page = render(&data, &pages::data_sources(&data));
@@ -3104,6 +3109,51 @@ fn the_freshness_line_labels_every_source_and_flags_stale_ones() {
     assert!(states.contains("turns away automated readers"));
     assert!(states.contains("Legislative Council</a> (downloaded by hand)<br>Bills: <a href=\"https://example.org/nsw/bills\">Parliament of New South Wales</a></td><td>Downloaded by hand; the facts of membership reproduced with acknowledgement<br>Bills: No licence stated; the facts of each bill reproduced with acknowledgement</td>"));
     assert!(states.contains("<td>Not read</td><td class=\"num\">not yet</td>"));
+}
+
+/// A deploy uploads the files that differ from the published ones, so a night
+/// that moved nothing but the sync dates must leave the pages as they were.
+#[test]
+fn a_night_that_only_moves_the_sync_dates_changes_no_page_but_the_sources_page() {
+    let before = sample_data();
+    let mut after = sample_data();
+    after.meta.generated_at = "2026-08-15T00:00:00.000Z".to_string();
+    for status in after.meta.sources.values_mut() {
+        status.last_sync = "2026-08-15T01:00:00.000Z".to_string();
+        status.ok = !status.ok;
+    }
+
+    let changed: Vec<String> = all_pages(&before)
+        .iter()
+        .zip(all_pages(&after))
+        .filter(|(was, is)| render(&before, was) != render(&after, is))
+        .map(|(was, _)| was.path.clone())
+        .collect();
+    assert_eq!(changed, ["/about/data-sources/"]);
+    assert_ne!(freshness(&before), freshness(&after));
+}
+
+/// Every slot a page leaves for a day is one the build fills, and every day
+/// the build gives out has a slot waiting for it.
+#[test]
+fn every_slot_for_a_day_is_filled_and_none_goes_unused() {
+    let data = sample_data();
+    let slot = regex::Regex::new("data-fresh=\"([a-z]+)\"").expect("literal pattern");
+    let mut slots: Vec<String> = all_pages(&data)
+        .iter()
+        .flat_map(|page| {
+            let html = render(&data, page);
+            slot.captures_iter(&html)
+                .map(|found| found[1].to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    slots.sort();
+    slots.dedup();
+    let fresh = freshness(&data);
+    let mut given: Vec<&String> = fresh.as_object().expect("an object").keys().collect();
+    given.sort();
+    assert_eq!(slots.iter().collect::<Vec<_>>(), given);
 }
 
 #[test]
@@ -3763,8 +3813,9 @@ fn a_bill_that_became_law_names_its_act_as_the_register_asks() {
     assert!(html.contains("<td>In force</td>"));
     assert!(!html.contains("An amending Act is spent"));
     assert!(html.contains(
-        "Sourced from the Federal Register of Legislation at 14 Aug 2026. For the latest information on Australian Government law please go to <a href=\"https://www.legislation.gov.au\">https://www.legislation.gov.au</a>."
+        "Sourced from the Federal Register of Legislation<span data-fresh=\"register\"></span>. For the latest information on Australian Government law please go to <a href=\"https://www.legislation.gov.au\">https://www.legislation.gov.au</a>."
     ));
+    assert_eq!(freshness(&data)["register"], " at 14 Aug 2026");
 
     // A status other than in force is explained, not left to alarm.
     let spent = data.bill_by_id("sample-6").expect("sample act");
@@ -3775,7 +3826,7 @@ fn a_bill_that_became_law_names_its_act_as_the_register_asks() {
     let open = data.bill_by_id("sample-1").expect("open bill");
     let html = render(&data, &pages::bill_page(&data, open));
     assert!(!html.contains("Became law"));
-    assert!(!html.contains("Federal Register of Legislation at"));
+    assert!(!html.contains("Sourced from the Federal Register of Legislation"));
 }
 
 #[test]

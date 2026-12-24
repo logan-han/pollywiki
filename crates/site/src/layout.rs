@@ -26,6 +26,10 @@ static QUICK_SEARCH_JS: LazyLock<String> =
 static TABLE_SCROLL_JS: LazyLock<String> =
     LazyLock::new(|| js_without_comment_lines(include_str!("../assets/js/table-scroll.js")));
 
+// Fills in the days a page is served without. Inlined at the end of every page.
+static FRESHNESS_JS: LazyLock<String> =
+    LazyLock::new(|| js_without_comment_lines(include_str!("../assets/js/freshness.js")));
+
 /// The three latin subsets every page renders text with, the strip above the
 /// header's mono among them; the rest load on demand.
 const PRELOAD_FONTS: [&str; 3] = [
@@ -181,6 +185,25 @@ fn freshness_short(data: &SiteData) -> Option<String> {
         "<a href=\"/about/data-sources/\">{what}</a> synced {}",
         esc(&format_date(date))
     ))
+}
+
+/// Every day that moves with the nightly run, as `/freshness.json`: the
+/// markup for each slot, by the name in the slot's `data-fresh`. A page that
+/// carried one of these itself would be a new file every night, uploaded and
+/// kept again however little else in it had changed.
+pub fn freshness_file(data: &SiteData) -> String {
+    let register = data
+        .meta
+        .sources
+        .get("legislation")
+        .map(|s| format!(" at {}", esc(&format_date(&iso_day(&s.last_sync)))));
+    serde_json::json!({
+        "strip": freshness_short(data).unwrap_or_default(),
+        "built": format!(" Built {}.", esc(&format_date(&iso_day(&data.meta.generated_at)))),
+        "syncs": freshness(data),
+        "register": register.unwrap_or_default(),
+    })
+    .to_string()
 }
 
 /// The sections of the parliament a page belongs to, at the top of the page:
@@ -359,11 +382,7 @@ pub fn render(data: &SiteData, css_href: &str, page: &Page) -> String {
     }
 
     // A strip over the masthead row: what the site is, and how fresh it is.
-    out.push_str("<header class=\"site-header\"><div class=\"top-strip\"><div class=\"wrap\"><p>The record of Australia's nine parliaments, unedited</p>");
-    if let Some(synced) = freshness_short(data) {
-        out.push_str(&format!("<p class=\"synced\">{synced}</p>"));
-    }
-    out.push_str("</div></div><div class=\"wrap\"><a class=\"wordmark\" href=\"/\">pollywiki<span class=\"tld\">.au</span></a><nav class=\"site-nav\" aria-label=\"Parliaments\">");
+    out.push_str("<header class=\"site-header\"><div class=\"top-strip\"><div class=\"wrap\"><p>The record of Australia's nine parliaments, unedited</p><p class=\"synced\" data-fresh=\"strip\"></p></div></div><div class=\"wrap\"><a class=\"wordmark\" href=\"/\">pollywiki<span class=\"tld\">.au</span></a><nav class=\"site-nav\" aria-label=\"Parliaments\">");
     let current = page.path.as_str();
     let within = parliament_of(current);
     for (short, name, href) in PARLIAMENTS {
@@ -407,18 +426,10 @@ pub fn render(data: &SiteData, css_href: &str, page: &Page) -> String {
     if let Some(note) = &page.footer_note {
         out.push_str(note);
     }
-    out.push_str("<nav aria-label=\"About\"><a href=\"/about/\">About</a><a href=\"/about/data-sources/\">Data sources</a><a href=\"/about/methodology/\">Methodology</a><a href=\"/about/corrections/\">Corrections</a><a href=\"/divisions/feed.xml\">Divisions feed</a><a href=\"/bills/feed.xml\">Bills feed</a><a href=\"https://github.com/logan-han/pollywiki\">Source code</a><a href=\"https://han.life/coffee\" target=\"_blank\" rel=\"noopener\">\u{2615} Buy me a coffee</a></nav><p class=\"legal\">Voting data © <a href=\"https://theyvoteforyou.org.au\">They Vote For You</a> (ODbL). Election data © AEC (CC BY 4.0). Photos via Wikimedia Commons, credited per page.");
-    out.push_str(&format!(
-        " Built {}.",
-        esc(&format_date(&iso_day(&data.meta.generated_at)))
-    ));
-    out.push_str("</p>");
-    let fresh = freshness(data);
-    if !fresh.is_empty() {
-        out.push_str(&format!("<div class=\"freshness\">{fresh}</div>"));
-    }
-    out.push_str("</div></div></footer><script type=\"module\">");
+    out.push_str("<nav aria-label=\"About\"><a href=\"/about/\">About</a><a href=\"/about/data-sources/\">Data sources</a><a href=\"/about/methodology/\">Methodology</a><a href=\"/about/corrections/\">Corrections</a><a href=\"/divisions/feed.xml\">Divisions feed</a><a href=\"/bills/feed.xml\">Bills feed</a><a href=\"https://github.com/logan-han/pollywiki\">Source code</a><a href=\"https://han.life/coffee\" target=\"_blank\" rel=\"noopener\">\u{2615} Buy me a coffee</a></nav><p class=\"legal\">Voting data © <a href=\"https://theyvoteforyou.org.au\">They Vote For You</a> (ODbL). Election data © AEC (CC BY 4.0). Photos via Wikimedia Commons, credited per page.<span data-fresh=\"built\"></span></p><div class=\"freshness\" data-fresh=\"syncs\"></div></div></div></footer><script type=\"module\">");
     out.push_str(&QUICK_SEARCH_JS);
+    out.push_str("</script><script type=\"module\">");
+    out.push_str(&FRESHNESS_JS);
     out.push_str("</script>");
     if page.body.contains("<div class=\"table-scroll\"") {
         out.push_str("<script type=\"module\">");

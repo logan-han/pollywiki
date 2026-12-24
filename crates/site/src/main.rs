@@ -91,6 +91,10 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
 
     let css_href = write_assets(out_dir)?;
     copy_public(&data, out_dir)?;
+    std::fs::write(
+        out_dir.join("freshness.json"),
+        layout::freshness_file(&data),
+    )?;
 
     let mut page_list: Vec<Page> = vec![
         pages::home(&data),
