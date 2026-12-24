@@ -15,6 +15,7 @@ use crate::data::{division_key, format_date, ordinal, title_tier, SiteData};
 use crate::html::esc;
 use anyhow::{Context, Result};
 use pollywiki_schema::{Bill, Division, DivisionResult, House};
+use rayon::prelude::*;
 use resvg::tiny_skia;
 use resvg::usvg;
 use std::collections::HashMap;
@@ -122,38 +123,42 @@ impl Cards {
         })
     }
 
-    /// Writes one card per division and returns division id -> site path for
-    /// the ones that rendered.
+    /// Writes one card per division and returns division id -> site path.
     pub fn write_all(&self, out_dir: &Path, data: &SiteData) -> Result<HashMap<String, String>> {
-        let mut written = HashMap::with_capacity(data.divisions.len());
-        for division in &data.divisions {
-            let rel = card_path(division);
-            let file = out_dir.join(rel.trim_start_matches('/'));
-            std::fs::create_dir_all(file.parent().expect("card path has a parent"))?;
-            let png = self
-                .render(division)
-                .with_context(|| format!("rendering card for {}", division.id))?;
-            std::fs::write(&file, png)?;
-            written.insert(division.id.clone(), rel);
-        }
-        Ok(written)
+        self.write(out_dir, &data.divisions, |division| {
+            (&division.id, card_path(division), self.svg(division))
+        })
     }
 
-    /// Writes one card per bill and returns bill id -> site path for the ones
-    /// that rendered.
+    /// Writes one card per bill and returns bill id -> site path.
     pub fn write_bills(&self, out_dir: &Path, data: &SiteData) -> Result<HashMap<String, String>> {
-        let mut written = HashMap::with_capacity(data.bills.len());
-        for bill in &data.bills {
-            let rel = bill_card_path(bill);
-            let file = out_dir.join(rel.trim_start_matches('/'));
-            std::fs::create_dir_all(file.parent().expect("card path has a parent"))?;
-            let png = self
-                .rasterise(&self.bill_svg(bill)?)
-                .with_context(|| format!("rendering card for {}", bill.id))?;
-            std::fs::write(&file, png)?;
-            written.insert(bill.id.clone(), rel);
-        }
-        Ok(written)
+        self.write(out_dir, &data.bills, |bill| {
+            (&bill.id, bill_card_path(bill), self.bill_svg(bill))
+        })
+    }
+
+    /// Draws a card for each record, as many at once as there are cores: the
+    /// cards are most of a build. `card` gives a record's id, its card's site
+    /// path and the drawing.
+    fn write<'r, T: Sync>(
+        &self,
+        out_dir: &Path,
+        records: &'r [T],
+        card: impl Fn(&'r T) -> (&'r String, String, Result<String>) + Sync,
+    ) -> Result<HashMap<String, String>> {
+        records
+            .par_iter()
+            .map(|record| {
+                let (id, rel, svg) = card(record);
+                let png = svg
+                    .and_then(|svg| self.rasterise(&svg))
+                    .with_context(|| format!("rendering card for {id}"))?;
+                let file = out_dir.join(rel.trim_start_matches('/'));
+                std::fs::create_dir_all(file.parent().expect("card path has a parent"))?;
+                std::fs::write(&file, png)?;
+                Ok((id.clone(), rel))
+            })
+            .collect()
     }
 
     /// A bill's card: the chamber it began in and its parliament, the title
@@ -282,10 +287,6 @@ impl Cards {
         pixmap
             .encode_png()
             .map_err(|e| anyhow::anyhow!("png encode: {e}"))
-    }
-
-    fn render(&self, division: &Division) -> Result<Vec<u8>> {
-        self.rasterise(&self.svg(division)?)
     }
 
     fn svg(&self, division: &Division) -> Result<String> {
@@ -542,15 +543,14 @@ mod tests {
         let Some(cards) = Cards::load() else {
             panic!("vendored fonts should decode");
         };
-        let short = cards
-            .render(&division("Motions \u{2014} Australia and Japan"))
-            .unwrap();
+        let render = |name: &str| cards.rasterise(&cards.svg(&division(name)).unwrap());
+        let short = render("Motions \u{2014} Australia and Japan").unwrap();
         assert!(short.starts_with(b"\x89PNG"), "expected a PNG header");
 
         // A question far past the measure must still fit inside four lines.
         let long_name =
             "Bills \u{2014} ".to_string() + &"Cash Distribution Framework Amendment ".repeat(12);
-        let long = cards.render(&division(&long_name)).unwrap();
+        let long = render(&long_name).unwrap();
         assert!(long.starts_with(b"\x89PNG"));
 
         let mut serif = ttf_parser::Face::parse(&cards.serif_data, 0).unwrap();

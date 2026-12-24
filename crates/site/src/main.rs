@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use data::SiteData;
 use include_dir::{include_dir, Dir};
 use layout::Page;
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
 pub(crate) static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets");
@@ -171,18 +172,20 @@ fn build_site(out_dir: &Path, bundles: &Path, site_url: &str) -> Result<()> {
         }
     }
 
-    let mut sitemap_urls: Vec<(String, Option<String>)> = Vec::new();
-    for page in &page_list {
-        let html = layout::render(&data, &css_href, page);
-        let rel = page.path.trim_start_matches('/');
-        let file = out_dir.join(rel).join("index.html");
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, html)?;
-        // A page told not to index itself has no business in the sitemap.
-        if !page.robots.is_some_and(|r| r.contains("noindex")) {
-            sitemap_urls.push((page.path.clone(), page.lastmod.clone()));
-        }
-    }
+    page_list.par_iter().try_for_each(|page| {
+        let dir = out_dir.join(page.path.trim_start_matches('/'));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("index.html"),
+            layout::render(&data, &css_href, page),
+        )
+    })?;
+    // A page told not to index itself has no business in the sitemap.
+    let sitemap_urls: Vec<(String, Option<String>)> = page_list
+        .iter()
+        .filter(|page| !page.robots.is_some_and(|r| r.contains("noindex")))
+        .map(|page| (page.path.clone(), page.lastmod.clone()))
+        .collect();
 
     // The not-found page lives at /404.html, outside the sitemap.
     let not_found = pages::not_found();
