@@ -107,6 +107,7 @@ jobs:
         env:
           POLLYWIKI_DATA_BUCKET: ${{ vars.DATA_BUCKET }}
           TVFY_API_KEY: ${{ secrets.TVFY_API_KEY }}
+          NSW_PARLIAMENT_API_KEY: ${{ secrets.NSW_PARLIAMENT_API_KEY }}
         run: |
           chmod +x ./pollywiki-ingest
           ./pollywiki-ingest sync \

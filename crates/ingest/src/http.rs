@@ -4,6 +4,7 @@
 //! refusal or an error of its own (see `Unreachable`).
 
 use anyhow::{anyhow, Result};
+use reqwest::redirect;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -16,14 +17,30 @@ pub const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Ap
 
 static LAST_REQUEST_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
-fn client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .expect("reqwest client")
-    })
+/// The client for a request, by whether it may follow a redirect to another
+/// host.
+fn client(stay_on_host: bool) -> &'static reqwest::Client {
+    static CLIENTS: std::sync::OnceLock<[reqwest::Client; 2]> = std::sync::OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| {
+        // The origin, so neither another port nor a fall back to plain http
+        // counts as the same host.
+        let same_host = redirect::Policy::custom(|attempt| {
+            let from = attempt.previous().last().map(|url| url.origin());
+            if attempt.previous().len() > 5 || from != Some(attempt.url().origin()) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        });
+        [redirect::Policy::default(), same_host].map(|policy| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .redirect(policy)
+                .build()
+                .expect("reqwest client")
+        })
+    });
+    &clients[usize::from(stay_on_host)]
 }
 
 #[derive(Clone, Default)]
@@ -43,6 +60,9 @@ pub struct FetchOpts {
     /// returned to the caller as they are: a 404 from a lookup that may
     /// legitimately find nothing.
     pub accept_statuses: Vec<u16>,
+    /// Refuses a redirect to another host, for a request whose headers carry
+    /// a key: a redirect would take them along.
+    pub stay_on_host: bool,
 }
 
 /// A host that is not answering: its gateway said the origin was down or too
@@ -108,11 +128,11 @@ pub async fn polite_fetch(url: &str, opts: &FetchOpts) -> Result<reqwest::Respon
         }
 
         let req = match &opts.post_json {
-            Some(body) => client()
+            Some(body) => client(opts.stay_on_host)
                 .post(url)
                 .header("content-type", "application/json")
                 .body(body.clone()),
-            None => client().get(url),
+            None => client(opts.stay_on_host).get(url),
         };
         // Later values replace earlier ones, so a caller-supplied user-agent
         // (browser strings for WAF-fronted sources) wins over the default.

@@ -4,11 +4,6 @@
     "name": "Parliament of New South Wales",
     "url": "https://www.parliament.nsw.gov.au",
     "leaderTitle": "Premier",
-    "unavailable": "The Parliament of New South Wales turns away automated readers of its website, so its member list cannot be read here yet.",
-    "drop": {
-      "note": "The Parliament of New South Wales turns away automated readers of its website, so its member lists are downloaded by hand from its downloadable lists page about once a month.",
-      "source": "https://www.parliament.nsw.gov.au/members-and-electorates/members-and-ministers/downloadable-lists"
-    },
     "chambers": [
       { "slug": "legislative-assembly", "name": "Legislative Assembly", "kind": "lower", "seats": 93, "seatLabel": "Electorate", "wikidata": "Q19202748" },
       { "slug": "legislative-council", "name": "Legislative Council", "kind": "upper", "seats": 42, "wikidata": "Q18810377" }

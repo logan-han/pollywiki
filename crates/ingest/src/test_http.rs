@@ -86,6 +86,11 @@ impl Response {
         }
     }
 
+    /// A redirect, which carries where it points as its body.
+    pub fn redirect(to: &str) -> Self {
+        Response::status(302, to)
+    }
+
     /// No answer at all: the connection is closed once the request is read,
     /// as a host that falls over mid-request leaves it.
     pub fn hang_up() -> Self {
@@ -135,8 +140,12 @@ impl TestServer {
                     // Dropping the stream closes the connection unanswered.
                     continue;
                 }
+                let location = match response.status {
+                    302 => format!("location: {}\r\n", String::from_utf8_lossy(&response.body)),
+                    _ => String::new(),
+                };
                 let head = format!(
-                    "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {} {}\r\ncontent-type: {}\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n",
                     response.status,
                     reason(response.status),
                     response.content_type,
@@ -182,6 +191,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        302 => "Found",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",

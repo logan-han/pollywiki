@@ -1,10 +1,10 @@
 mod derive;
-mod docx;
 mod endpoints;
 mod html;
 mod http;
 mod js_url;
 mod manifest;
+mod office;
 mod sources;
 mod store;
 mod summarise;

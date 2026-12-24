@@ -34,6 +34,10 @@ pub struct Endpoints {
     pub aec_transparency: String,
     /// The ABS's ArcGIS services root, home of the boundary sets.
     pub abs_geo: String,
+    /// The Parliament of New South Wales's website, and the key it has given
+    /// this reader to get past its firewall.
+    pub nsw_parliament: String,
+    pub nsw_key: Option<String>,
     /// The Parliament of Victoria's website, home of its member search API.
     pub vic_parliament: String,
     /// The Queensland Parliament's documents host, which serves its member
@@ -83,6 +87,10 @@ impl Default for Endpoints {
             data_gov: "https://data.gov.au/data/api/3/action".to_string(),
             aec_transparency: "https://transparency.aec.gov.au".to_string(),
             abs_geo: "https://geo.abs.gov.au/arcgis/rest/services".to_string(),
+            nsw_parliament: "https://www.parliament.nsw.gov.au".to_string(),
+            nsw_key: std::env::var("NSW_PARLIAMENT_API_KEY")
+                .ok()
+                .filter(|key| !key.is_empty()),
             vic_parliament: "https://www.parliament.vic.gov.au".to_string(),
             qld_documents: "https://documents.parliament.qld.gov.au".to_string(),
             tas_parliament: "https://www.parliament.tas.gov.au".to_string(),
@@ -128,6 +136,8 @@ impl Endpoints {
             data_gov: format!("{base}/data-gov"),
             aec_transparency: format!("{base}/aec-transparency"),
             abs_geo: format!("{base}/abs-geo"),
+            nsw_parliament: format!("{base}/nsw"),
+            nsw_key: Some("test-key".to_string()),
             vic_parliament: format!("{base}/vic"),
             qld_documents: format!("{base}/qld-documents"),
             tas_parliament: format!("{base}/tas"),

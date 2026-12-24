@@ -3123,7 +3123,7 @@ fn the_freshness_line_labels_every_source_and_flags_stale_ones() {
         "<td><a href=\"https://www.parliament.act.gov.au\">Legislative Assembly for the Australian Capital Territory</a></td><td><a href=\"https://example.org/members/act\">Legislative Assembly</a><br>Bills: <a href=\"https://example.org/act/bills\">ACT Legislation Register</a></td><td>CC BY-NC-ND 4.0, Legislative Assembly for the ACT<br>Bills: ACT Legislation Register: CC BY 4.0, \u{a9} Australian Capital Territory</td><td class=\"num\">14 Aug 2026<br>not yet</td>"
     ));
     assert!(states.contains("turns away automated readers"));
-    assert!(states.contains("Legislative Council</a> (downloaded by hand)<br>Bills: <a href=\"https://example.org/nsw/bills\">Parliament of New South Wales</a></td><td>Downloaded by hand; the facts of membership reproduced with acknowledgement<br>Bills: No licence stated; the facts of each bill reproduced with acknowledgement</td>"));
+    assert!(states.contains("Legislative Council</a> (downloaded by hand)<br>Bills: <a href=\"https://example.org/nsw/bills\">Parliament of New South Wales</a></td><td>Read with a key the Parliament gave this site; the facts of membership reproduced with acknowledgement<br>Bills: No licence stated; the facts of each bill reproduced with acknowledgement</td>"));
     assert!(states.contains("<td>Not read</td><td class=\"num\">not yet</td>"));
 }
 

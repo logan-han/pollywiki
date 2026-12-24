@@ -15,9 +15,9 @@
 //! pages are CC BY-NC-ND and the register's CC BY.
 
 use super::{source_name, BillRoll, RollBill};
-use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::http::{fetch_bytes, fetch_text};
+use crate::office::{self, Office};
 use crate::store::Store;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
@@ -338,9 +338,9 @@ fn docx_tables(archive: &[u8]) -> Result<Vec<Rows>> {
             .map(|n| n.min(64))
     };
 
-    let mut docx = Docx::open(archive, "the Bills List")?;
-    let xml = docx.body()?;
-    let footnotes = docx.part("word/footnotes.xml")?.unwrap_or_default();
+    let mut office = Office::open(archive, "the Bills List")?;
+    let xml = office.body()?;
+    let footnotes = office.part("word/footnotes.xml")?.unwrap_or_default();
     let notes: HashMap<&str, String> = NOTE
         .captures_iter(&footnotes)
         .filter_map(|note| Some((note.get(1)?.as_str(), run_text(&note[2]))))
@@ -374,7 +374,7 @@ fn docx_tables(archive: &[u8]) -> Result<Vec<Rows>> {
 
 /// The text of some Word XML.
 fn run_text(xml: &str) -> String {
-    tidy(&decode(&docx::runs(xml)))
+    tidy(&decode(&office::runs(xml)))
 }
 
 /// The current edition's Word file, linked from the Bills List page. The
@@ -1049,7 +1049,7 @@ mod tests {
                 format!("<w:footnote w:id=\"{id}\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p></w:footnote>")
             })
             .collect();
-        docx::file(&[
+        office::file(&[
             (
                 "word/document.xml",
                 &format!("<w:document><w:body>{body}</w:body></w:document>"),
@@ -1247,7 +1247,7 @@ mod tests {
 
         let not_word = read_list(b"<html>Service unavailable</html>").expect_err("not a zip");
         assert!(
-            not_word.to_string().contains("not a Word document"),
+            not_word.to_string().contains("not an Office file"),
             "{not_word}"
         );
     }

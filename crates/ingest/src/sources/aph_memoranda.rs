@@ -6,10 +6,10 @@
 //! so the Word file is fetched as a browser too. Each memorandum is read once:
 //! a stored one is kept until ParlWork links a different file.
 
-use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::html::strip_html;
 use crate::http::{fetch_bytes, BROWSER_UA};
+use crate::office::{self, Office};
 use crate::sources::aph_bills::{whole_memorandum, ParlWorkDetail};
 use crate::store::Store;
 use anyhow::{anyhow, Result};
@@ -144,7 +144,7 @@ pub fn outline(docx: &[u8]) -> Result<String> {
         .unwrap()
     });
 
-    let paragraphs = paragraphs(&Docx::open(docx, "the memorandum")?.body()?);
+    let paragraphs = paragraphs(&Office::open(docx, "the memorandum")?.body()?);
     let start = paragraphs
         .iter()
         .position(|p| !p.in_contents() && p.text.chars().count() <= 60 && START.is_match(&p.text))
@@ -201,7 +201,7 @@ fn paragraphs(xml: &str) -> Vec<Paragraph> {
         .find_iter(&body)
         .filter_map(|paragraph| {
             let paragraph = paragraph.as_str();
-            let text = strip_html(&docx::runs(paragraph));
+            let text = strip_html(&office::runs(paragraph));
             (!text.is_empty()).then(|| Paragraph {
                 style: STYLE
                     .captures(paragraph)
@@ -235,7 +235,7 @@ mod tests {
             })
             .collect();
         let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
-        docx::file(&[("word/document.xml", &xml)])
+        office::file(&[("word/document.xml", &xml)])
     }
 
     #[test]

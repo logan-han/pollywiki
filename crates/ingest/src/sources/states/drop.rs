@@ -55,19 +55,16 @@ pub fn age_days(date: &str, today: chrono::NaiveDate) -> Option<i64> {
 }
 
 /// The roll a parliament's downloaded files hold. Each parliament's files
-/// are its own format, so each has a reader of its own; `source` is the
-/// official page they were downloaded from.
+/// are its own format, so each needs a reader of its own, written when its
+/// first files are filed; `source` is the official page they came from.
 pub fn read(state: StateCode, drop: &Drop, source: &str) -> Result<Vec<RollChamber>> {
-    if state == StateCode::NSW {
-        return super::nsw::read(drop, source);
-    }
     let names: Vec<String> = drop
         .files
         .iter()
         .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     bail!(
-        "no reader yet for {state}'s downloaded files ({})",
+        "no reader yet for {state}'s files downloaded from {source} ({})",
         names.join(", ")
     )
 }
@@ -140,7 +137,7 @@ mod tests {
         let err = read(StateCode::NT, &drop, "https://example.org").unwrap_err();
         assert_eq!(
             err.to_string(),
-            "no reader yet for NT's downloaded files (2026-10-30-members.pdf)"
+            "no reader yet for NT's files downloaded from https://example.org (2026-10-30-members.pdf)"
         );
     }
 }

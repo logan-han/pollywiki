@@ -5,9 +5,9 @@
 //! offices is listed once per office.
 
 use super::{split_offices, RollChamber, RollMember};
-use crate::docx::{self, Docx};
 use crate::endpoints::Endpoints;
 use crate::http::fetch_bytes;
+use crate::office::{self, Office};
 use crate::store::Store;
 use anyhow::{anyhow, bail, Result};
 use regex::Regex;
@@ -83,13 +83,13 @@ fn docx_rows(archive: &[u8]) -> Result<Vec<Vec<String>>> {
     static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<w:tr[ >].*?</w:tr>").unwrap());
     static CELL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)<w:tc[ >].*?</w:tc>").unwrap());
-    let xml = Docx::open(archive, "the members file")?.body()?;
+    let xml = Office::open(archive, "the members file")?.body()?;
     Ok(ROW
         .find_iter(&xml)
         .map(|row| {
             CELL.find_iter(row.as_str())
                 .map(|cell| {
-                    let text = docx::runs(cell.as_str())
+                    let text = office::runs(cell.as_str())
                         .replace("&amp;", "&")
                         .replace("&lt;", "<")
                         .replace("&gt;", ">")
@@ -127,7 +127,7 @@ mod tests {
             })
             .collect();
         let xml = format!("<w:document><w:body><w:tbl>{body}</w:tbl></w:body></w:document>");
-        docx::file(&[("word/document.xml", &xml)])
+        office::file(&[("word/document.xml", &xml)])
     }
 
     #[tokio::test]

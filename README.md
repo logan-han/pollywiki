@@ -61,7 +61,9 @@ BUNDLES_DIR=$PWD/.store/bundles cargo run -p pollywiki-site -- --out dist
 
 State and territory parliaments sync with `--sources states` (all eight) or
 one at a time, e.g. `--sources vic-parliament`; each reads that parliament's
-own member list. New South Wales, Western Australia and the Northern
+own member list. New South Wales turns automated readers away but has given
+this one a key, read from `NSW_PARLIAMENT_API_KEY`; without it the parliament
+is skipped and what was last read stands. Western Australia and the Northern
 Territory answer automated readers with a browser challenge, so their lists
 are downloaded by hand about once a month from the pages named under `drop`
 in `data/reference/state-parliaments.json`, and filed as
@@ -105,7 +107,7 @@ GitHub Actions assume scoped IAM roles via OIDC (no stored keys):
 - `ingest.yml`: nightly sync → bundles to S3 → dispatches deploy when data changed
 - Repo variables: `SITE_BUCKET`, `DATA_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `SITE_URL`
 - Repo secrets: `AWS_DEPLOY_ROLE_ARN`, `AWS_INGEST_ROLE_ARN`, `TVFY_API_KEY`,
-  `CODECOV_TOKEN`; optional `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
+  `NSW_PARLIAMENT_API_KEY`, `CODECOV_TOKEN`; optional `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
   (and variable `LANGFUSE_BASE_URL` outside the EU cloud) for tracing
 
 A deploy uploads only the files whose content differs from the published

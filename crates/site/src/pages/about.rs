@@ -66,7 +66,10 @@ fn state_licence(parliament: &StateParliament) -> &'static str {
         StateCode::QLD | StateCode::SA | StateCode::TAS => {
             "No licence stated; the facts of membership reproduced with acknowledgement"
         }
-        StateCode::NSW | StateCode::WA | StateCode::NT => {
+        StateCode::NSW => {
+            "Read with a key the Parliament gave this site; the facts of membership reproduced with acknowledgement"
+        }
+        StateCode::WA | StateCode::NT => {
             "Downloaded by hand; the facts of membership reproduced with acknowledgement"
         }
     }
@@ -307,7 +310,7 @@ pub fn methodology(data: &SiteData) -> Page {
         "<h2 id=\"states\">State and territory parliaments</h2>",
         "<p>Each state and territory parliament's members are read from the member list that parliament publishes, and nothing else: who sits in which chamber, for which party, for which seat, and the offices the list gives them. A member who leaves drops off at the next reading, and a seat the list leaves empty is shown as vacant.</p>",
         "<p>Seats are counted by the party each parliament lists a member under, with a state branch counted as its party. A chamber's majority is more than half of all its seats, vacancies included, so a party can hold most of the members sitting today and still lack a majority. The Premier or Chief Minister is the member the parliament's list gives that office.</p>",
-        "<p>Where a parliament's website turns away automated readers, its member list is downloaded by hand from that site about once a month, and its page says so and dates the list by the day it was downloaded. Until a download is filed, its place on the site says why the list cannot be read and links to the parliament's own list.</p>",
+        "<p>Where a parliament's website turns away automated readers, its member list is downloaded by hand from that site about once a month, and its page says so and dates the list by the day it was downloaded. Until a download is filed, its place on the site says why the list cannot be read and links to the parliament's own list. The Parliament of New South Wales turns automated readers away too, but has given this site a key to its lists, so they are read each night.</p>",
         "<p>Each state and territory parliament's bills are read from the official list of them that the parliament or its legislation register publishes: title, the chamber it began in, who introduced it, where it stands and the dated steps it took. How far a bill has come is shown as for federal bills, in four stages for a parliament of two chambers and three for a parliament of one, worked out from those steps and the list's own status. State bills carry no machine-written summaries.</p>",
         "<p>For the states and territories there are no voting records or election results yet: only federal parliament has a source that records every vote in a form this site can read.</p>",
         "<h2>Bills</h2>",

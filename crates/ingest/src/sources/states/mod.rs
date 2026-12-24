@@ -233,6 +233,13 @@ pub async fn sync_state(
                 println!("{}: skipped ({reason})", source_name(state));
                 return Ok(false);
             }
+            if state == StateCode::NSW && endpoints.nsw_key.is_none() {
+                println!(
+                    "{}: skipped (NSW_PARLIAMENT_API_KEY not set)",
+                    source_name(state)
+                );
+                return Ok(false);
+            }
             StateRoll {
                 state,
                 listed_at: crate::now_iso(),
@@ -256,6 +263,9 @@ pub async fn sync_state(
 
 async fn read(store: &Store, state: StateCode, endpoints: &Endpoints) -> Result<Vec<RollChamber>> {
     match state {
+        StateCode::NSW => {
+            nsw::read(store, endpoints, endpoints.nsw_key.as_deref().unwrap_or("")).await
+        }
         StateCode::VIC => vic::read(store, endpoints).await,
         StateCode::QLD => qld::read(store, endpoints).await,
         StateCode::SA => sa::read(store, endpoints).await,
